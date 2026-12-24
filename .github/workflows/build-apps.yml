@@ -61,7 +61,8 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: false
         run: |
           npm install --no-audit --no-fund
-          npm run dist:win
+          npm run build
+          npx electron-builder --win --publish never
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4

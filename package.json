@@ -17,6 +17,7 @@
   "build": {
     "appId": "com.apnasahiwal.businessmanager",
     "productName": "Apna Business Manager",
+    "npmRebuild": false,
     "directories": {
       "output": "release"
     },
@@ -29,7 +30,7 @@
       "node_modules/sql.js/dist/sql-wasm.wasm"
     ],
     "win": {
-      "icon": "electron/icon.png",
+      "icon": "electron/icon.ico",
       "signAndEditExecutable": false,
       "target": [
         {
@@ -45,7 +46,9 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Apna Business Manager"
+      "shortcutName": "Apna Business Manager",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico"
     }
   },
   "devDependencies": {
