@@ -1,6 +1,7 @@
 {
   "name": "apna-sahiwal-app",
   "version": "1.0.0",
+  "author": "Apna Sahiwal",
   "private": true,
   "type": "module",
   "main": "electron/main.js",
