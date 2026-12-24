@@ -1,0 +1,708 @@
+import { LocalDB } from '../db/storage.js';
+import { SchoolStore, todayStr, currentMonthStr } from '../services/school.js';
+import { SyncEngine, SyncState } from '../services/sync.js';
+import { Auth } from '../services/auth.js';
+import { getServerUrl, setServerUrl } from '../services/api.js';
+import { importStudentsFromExcel, downloadStudentExcelTemplate } from '../services/excelImport.js';
+import { esc, money, shortTime, showToast } from './helpers.js';
+
+export async function renderDashboard(el, ws, navigate) {
+  const stats = await SchoolStore.getDashboardStats(ws.workspace_id);
+  const wsMeta = await LocalDB.getMeta(`workspace_${ws.workspace_id}`, {});
+  const cur = wsMeta?.currency || 'Rs.';
+
+  el.innerHTML = `
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Active Students / کل طلبہ</div>
+        <div class="stat-value">${stats.totalStudents}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Classes / کلاسز</div>
+        <div class="stat-value">${stats.totalClasses}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Today Present / آج حاضر</div>
+        <div class="stat-value" style="color:var(--ok);">${stats.presentToday} <span style="font-size:14px;color:var(--danger);">/ ${stats.absentToday} A</span></div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Pending Fees / بقایا فیس</div>
+        <div class="stat-value" style="color:var(--warn);">${esc(money(stats.totalDue, cur))}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Pending Sync / اپ لوڈ باقی</div>
+        <div class="stat-value" style="color:${stats.pendingSync > 0 ? 'var(--warn)' : 'var(--ok)'};">${stats.pendingSync}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Quick Actions / فوری کام</h3>
+      </div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button class="btn btn-primary" data-go="attendance">Mark Attendance / حاضری لگائیں</button>
+        <button class="btn btn-primary" data-go="fees">Collect Fees / فیس وصول کریں</button>
+        <button class="btn btn-outline" data-go="students">Admit Student / نیا داخلہ</button>
+        <button class="btn btn-outline" data-go="classes">Add Class / نئی کلاس</button>
+        <button class="btn btn-outline" data-go="sync">Sync &amp; Backup / بیک اپ</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Offline Protection / آف لائن سسٹم کی حالت</h3>
+      </div>
+      <p style="margin:0;font-size:13.5px;color:var(--muted);line-height:1.6;">
+        Storage Driver: <strong>${esc(LocalDB.driver().toUpperCase())}</strong> &bull;
+        Last Synced: <strong>${esc(shortTime(SyncState.lastSyncedAt))}</strong><br/>
+        All entries save directly on this device first. Even if the internet or website server is completely down, your school work continues uninterrupted and syncs automatically when back online.
+      </p>
+    </div>
+  `;
+
+  el.querySelectorAll('[data-go]').forEach((b) => {
+    b.addEventListener('click', () => navigate(b.dataset.go));
+  });
+}
+
+export async function renderClasses(el, ws, rerender) {
+  const [classes, students] = await Promise.all([
+    LocalDB.getAll('classes', ws.workspace_id),
+    LocalDB.getAll('students', ws.workspace_id),
+  ]);
+  classes.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+  const countByClass = new Map();
+  for (const s of students) {
+    if (s.status !== 'left' && s.class_id != null) {
+      countByClass.set(String(s.class_id), (countByClass.get(String(s.class_id)) || 0) + 1);
+    }
+  }
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Add New Class / نئی کلاس بنائیں</h3></div>
+      <form id="cls-form">
+        <div class="form-grid">
+          <div class="field"><label>Class Name *</label><input id="cls-name" placeholder="e.g. Class 9" required /></div>
+          <div class="field"><label>Section</label><input id="cls-section" placeholder="A / Boys" /></div>
+          <div class="field"><label>Monthly Fee (Rs.)</label><input id="cls-fee" type="number" min="0" value="0" /></div>
+          <div class="field"><label>Teacher Name</label><input id="cls-teacher" placeholder="Optional" /></div>
+        </div>
+        <button type="submit" class="btn btn-primary">Save Class Offline / کلاس محفوظ کریں</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Classes (${classes.length})</h3></div>
+      ${
+        classes.length === 0
+          ? `<div class="empty-state">No classes yet. Add your first class above.</div>`
+          : `<div class="table-wrap"><table>
+              <thead><tr><th>Class</th><th>Section</th><th>Monthly Fee</th><th>Students</th><th>Sync</th></tr></thead>
+              <tbody>
+                ${classes
+                  .map(
+                    (c) => `<tr>
+                      <td><strong>${esc(c.name)}</strong>${c.teacher_name ? `<br/><small style="color:var(--muted);">${esc(c.teacher_name)}</small>` : ''}</td>
+                      <td>${esc(c.section || '—')}</td>
+                      <td>${esc(money(c.monthly_fee))}</td>
+                      <td>${countByClass.get(String(c.id)) || 0}</td>
+                      <td>${c.id < 0 ? `<span class="pill pill-off">Pending</span>` : `<span class="pill pill-ok">Synced</span>`}</td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table></div>`
+      }
+    </div>
+  `;
+
+  el.querySelector('#cls-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await SchoolStore.createClass(ws.workspace_id, {
+        name: el.querySelector('#cls-name').value,
+        section: el.querySelector('#cls-section').value,
+        monthly_fee: el.querySelector('#cls-fee').value,
+        teacher_name: el.querySelector('#cls-teacher').value,
+      });
+      showToast('Class saved locally! / کلاس محفوظ ہو گئی');
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+export async function renderStudents(el, ws, rerender, state) {
+  const [classes, students] = await Promise.all([
+    LocalDB.getAll('classes', ws.workspace_id),
+    LocalDB.getAll('students', ws.workspace_id),
+  ]);
+  const classMap = new Map(classes.map((c) => [String(c.id), c]));
+  students.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+  const filterCls = state.stuClass || '';
+
+  const editing = state.editingStudentId
+    ? students.find((s) => String(s.id) === String(state.editingStudentId))
+    : null;
+
+  el.innerHTML = `
+    <div class="card" style="border-left:4px solid var(--primary);">
+      <div class="card-head">
+        <h3 class="card-title">📥 One-Tap Excel / CSV Student Import / ایکسل سے طلبہ امپورٹ</h3>
+        <button type="button" id="dl-stu-tpl" class="btn btn-outline btn-sm">Download Sample Excel</button>
+      </div>
+      <div class="toolbar" style="margin-bottom:0;">
+        <input type="file" id="stu-excel-file" accept=".xlsx,.xls,.csv" style="flex:1;" />
+        <button type="button" id="stu-excel-btn" class="btn btn-primary btn-sm">Import All Students / امپورٹ کریں</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">${editing ? `Edit Student: ${esc(editing.name)}` : 'Admit New Student / نیا طالب علم داخل کریں'}</h3>
+        ${editing ? `<button type="button" id="cancel-edit" class="btn btn-outline btn-sm">Cancel Edit</button>` : ''}
+      </div>
+      <form id="stu-form">
+        <div class="form-grid">
+          <div class="field"><label>Student Name *</label><input id="stu-name" value="${esc(editing?.name || '')}" required /></div>
+          <div class="field"><label>Class</label>
+            <select id="stu-class">
+              <option value="">— Select Class —</option>
+              ${classes
+                .map(
+                  (c) =>
+                    `<option value="${c.id}" ${String(editing?.class_id || '') === String(c.id) ? 'selected' : ''}>${esc(c.name)}${c.section ? ` (${esc(c.section)})` : ''}</option>`
+                )
+                .join('')}
+            </select>
+          </div>
+          <div class="field"><label>Roll No</label><input id="stu-roll" value="${esc(editing?.roll_no || '')}" /></div>
+          <div class="field"><label>Guardian Name / والد کا نام</label><input id="stu-guardian" value="${esc(editing?.guardian_name || '')}" /></div>
+          <div class="field"><label>Phone / موبائل نمبر</label><input id="stu-phone" value="${esc(editing?.phone || '')}" /></div>
+          <div class="field"><label>Monthly Fee (Rs.)</label><input id="stu-fee" type="number" min="0" value="${esc(editing?.monthly_fee ?? '')}" placeholder="Auto from class" /></div>
+          <div class="field"><label>Address</label><input id="stu-address" value="${esc(editing?.address || '')}" /></div>
+          ${
+            editing
+              ? `<div class="field"><label>Status</label>
+                  <select id="stu-status">
+                    <option value="active" ${editing.status !== 'left' ? 'selected' : ''}>Active</option>
+                    <option value="left" ${editing.status === 'left' ? 'selected' : ''}>Left</option>
+                  </select>
+                </div>`
+              : ''
+          }
+        </div>
+        <button type="submit" class="btn btn-primary">${editing ? 'Save Changes / تبدیلی محفوظ کریں' : 'Admit Student / داخلہ محفوظ کریں'}</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title" id="stu-count">Students (${students.length})</h3></div>
+      <div class="toolbar">
+        <input id="stu-search" placeholder="Search name, roll #, family #, phone…" value="${esc(state.stuSearch || '')}" style="min-width:240px;flex:1;max-width:360px;" />
+        <select id="stu-filter-cls">
+          <option value="">All Classes</option>
+          ${classes.map((c) => `<option value="${c.id}" ${filterCls === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select>
+      </div>
+      <div id="stu-list-wrap"></div>
+    </div>
+  `;
+
+  const listWrap = el.querySelector('#stu-list-wrap');
+  const countEl = el.querySelector('#stu-count');
+
+  function updateStudentTable() {
+    const q = (state.stuSearch || '').trim().toLowerCase();
+    const clsFilter = state.stuClass || '';
+
+    const matched = students.filter((s) => {
+      if (clsFilter && String(s.class_id || '') !== clsFilter) return false;
+      if (!q) return true;
+      return (
+        String(s.roll_no || '').toLowerCase().includes(q) ||
+        String(s.family_code || '').toLowerCase().includes(q) ||
+        String(s.name || '').toLowerCase().includes(q) ||
+        String(s.phone || '').toLowerCase().includes(q) ||
+        String(s.guardian_name || '').toLowerCase().includes(q)
+      );
+    });
+
+    // Prioritize exact roll_no match at the very top
+    if (q) {
+      matched.sort((a, b) => {
+        const aExact = String(a.roll_no || '').toLowerCase() === q ? 0 : 1;
+        const bExact = String(b.roll_no || '').toLowerCase() === q ? 0 : 1;
+        return aExact - bExact;
+      });
+    }
+
+    const showing = matched.slice(0, 100);
+    countEl.textContent =
+      matched.length > showing.length
+        ? `Students (${matched.length} — showing first ${showing.length}, type to filter)`
+        : `Students (${matched.length})`;
+
+    if (showing.length === 0) {
+      listWrap.innerHTML = `<div class="empty-state">No students found.</div>`;
+      return;
+    }
+
+    listWrap.innerHTML = `<div class="table-wrap"><table>
+      <thead><tr><th>Student</th><th>Class</th><th>Phone</th><th>Fee / Balance</th><th>Child Access (PIN)</th><th></th></tr></thead>
+      <tbody>
+        ${showing
+          .map((s) => {
+            const cls = classMap.get(String(s.class_id));
+            const pin = s.portal_pin || String((Math.abs(Number(s.id || 1000)) % 9000) + 1000);
+            const phone = String(s.phone || '').replace(/[^0-9]/g, '');
+            const waPhone = phone.startsWith('0') ? `92${phone.slice(1)}` : phone;
+            const waText = encodeURIComponent(`Assalam-o-Alaikum! Parent Portal Access for ${s.name} (${ws.name}):\nRoll/Family: ${s.family_code || s.roll_no || s.id}\nPortal PIN: ${pin}\nLink: https://apnasahiwal.com/download-app`);
+            return `<tr>
+              <td><strong>${esc(s.name)}</strong>${s.roll_no ? ` <small style="color:var(--muted);">#${esc(s.roll_no)}</small>` : ''}${s.family_code ? ` <span class="pill pill-info" style="padding:2px 6px;font-size:10px;">Fam: ${esc(s.family_code)}</span>` : ''}${s.guardian_name ? `<br/><small style="color:var(--muted);">${esc(s.guardian_name)}</small>` : ''}</td>
+              <td>${esc(cls?.name || '—')}</td>
+              <td>${esc(s.phone || '—')}</td>
+              <td>${esc(money(s.monthly_fee))}<br/><small style="color:${Number(s.balance) > 0 ? 'var(--danger)' : 'var(--muted)'};">Due: ${esc(money(s.balance))}</small></td>
+              <td>
+                <span class="pill pill-ok" style="font-family:monospace;">PIN: ${esc(pin)}</span>
+                ${waPhone ? `<a href="https://wa.me/${waPhone}?text=${waText}" target="_blank" class="btn btn-outline btn-sm" style="text-decoration:none;margin-left:4px;">WhatsApp</a>` : ''}
+              </td>
+              <td><button type="button" class="btn btn-outline btn-sm edit-stu" data-id="${s.id}">Edit</button></td>
+            </tr>`;
+          })
+          .join('')}
+      </tbody>
+    </table></div>`;
+  }
+
+  updateStudentTable();
+
+  listWrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('.edit-stu');
+    if (!btn) return;
+    state.editingStudentId = btn.dataset.id;
+    rerender();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  el.querySelector('#dl-stu-tpl')?.addEventListener('click', () => {
+    downloadStudentExcelTemplate();
+    showToast('Sample Excel downloaded!');
+  });
+
+  el.querySelector('#stu-excel-btn')?.addEventListener('click', async () => {
+    const fileInput = el.querySelector('#stu-excel-file');
+    const file = fileInput?.files?.[0];
+    if (!file) return showToast('Select an Excel (.xlsx) or CSV file first.');
+    try {
+      showToast('Importing students…');
+      const res = await importStudentsFromExcel(ws.workspace_id, file);
+      showToast(`Imported ${res.imported} student(s) offline! / ${res.imported} طلبہ شامل ہو گئے`);
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  el.querySelector('#cancel-edit')?.addEventListener('click', () => {
+    state.editingStudentId = null;
+    rerender();
+  });
+
+  el.querySelector('#stu-search').addEventListener('input', (e) => {
+    state.stuSearch = e.target.value;
+    updateStudentTable();
+  });
+
+  el.querySelector('#stu-filter-cls').addEventListener('change', (e) => {
+    state.stuClass = e.target.value;
+    updateStudentTable();
+  });
+
+  el.querySelector('#stu-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payload = {
+      name: el.querySelector('#stu-name').value,
+      class_id: el.querySelector('#stu-class').value || null,
+      roll_no: el.querySelector('#stu-roll').value,
+      guardian_name: el.querySelector('#stu-guardian').value,
+      phone: el.querySelector('#stu-phone').value,
+      monthly_fee: el.querySelector('#stu-fee').value,
+      address: el.querySelector('#stu-address').value,
+    };
+    try {
+      if (editing) {
+        payload.status = el.querySelector('#stu-status').value;
+        await SchoolStore.updateStudent(ws.workspace_id, editing, payload);
+        state.editingStudentId = null;
+        showToast('Student updated locally! / ریکارڈ اپ ڈیٹ ہو گیا');
+      } else {
+        await SchoolStore.admitStudent(ws.workspace_id, payload);
+        showToast('Student admitted locally! / داخلہ محفوظ ہو گیا');
+      }
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+}
+
+export async function renderAttendance(el, ws, rerender, state) {
+  const date = state.attDate || todayStr();
+  const classId = state.attClass || '';
+  const [classes, students, attendance] = await Promise.all([
+    LocalDB.getAll('classes', ws.workspace_id),
+    LocalDB.getAll('students', ws.workspace_id),
+    LocalDB.getAll('attendance', ws.workspace_id),
+  ]);
+
+  const attMap = new Map(
+    attendance.filter((a) => a.date === date).map((a) => [String(a.student_id), a.status])
+  );
+  const classMap = new Map(classes.map((c) => [String(c.id), c.name]));
+
+  const list = students
+    .filter((s) => s.status !== 'left' && (!classId || String(s.class_id || '') === classId))
+    .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Daily Attendance / روزانہ حاضری</h3>
+        <button type="button" id="mark-all-btn" class="btn btn-ok btn-sm">Mark All Present / سب کو حاضر لگائیں</button>
+      </div>
+      <div class="toolbar">
+        <input type="date" id="att-date" value="${esc(date)}" />
+        <select id="att-class">
+          <option value="">All Classes</option>
+          ${classes.map((c) => `<option value="${c.id}" ${classId === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+        </select>
+      </div>
+      ${
+        list.length === 0
+          ? `<div class="empty-state">No active students in this class.</div>`
+          : `<div class="table-wrap"><table>
+              <thead><tr><th>Student</th><th>Class</th><th>Status (${esc(date)})</th></tr></thead>
+              <tbody>
+                ${list
+                  .map((s) => {
+                    const st = attMap.get(String(s.id)) || '';
+                    return `<tr>
+                      <td><strong>${esc(s.name)}</strong>${s.roll_no ? ` <small style="color:var(--muted);">#${esc(s.roll_no)}</small>` : ''}</td>
+                      <td>${esc(classMap.get(String(s.class_id)) || '—')}</td>
+                      <td>
+                        <div class="att-group" data-stu="${s.id}">
+                          <button type="button" class="att-btn present ${st === 'present' ? 'active' : ''}" data-st="present">P</button>
+                          <button type="button" class="att-btn absent ${st === 'absent' ? 'active' : ''}" data-st="absent">A</button>
+                          <button type="button" class="att-btn leave ${st === 'leave' ? 'active' : ''}" data-st="leave">L</button>
+                        </div>
+                      </td>
+                    </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table></div>`
+      }
+    </div>
+  `;
+
+  el.querySelector('#att-date').addEventListener('change', (e) => {
+    state.attDate = e.target.value;
+    rerender();
+  });
+  el.querySelector('#att-class').addEventListener('change', (e) => {
+    state.attClass = e.target.value;
+    rerender();
+  });
+
+  el.querySelector('#mark-all-btn').addEventListener('click', async () => {
+    const count = await SchoolStore.markAllPresent(ws.workspace_id, date, classId || null);
+    showToast(`${count} students marked Present! / حاضری لگ گئی`);
+    rerender();
+  });
+
+  el.querySelectorAll('.att-group button').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const stuId = btn.closest('.att-group').dataset.stu;
+      const stu = students.find((s) => String(s.id) === stuId);
+      if (!stu) return;
+      await SchoolStore.markAttendance(ws.workspace_id, stu, date, btn.dataset.st);
+      rerender();
+    });
+  });
+}
+
+export async function renderFees(el, ws, rerender, state) {
+  const month = state.feeMonth || currentMonthStr();
+  const statusFilter = state.feeStatus || 'all';
+  const [students, invoices, accounts] = await Promise.all([
+    LocalDB.getAll('students', ws.workspace_id),
+    LocalDB.getAll('fee_invoices', ws.workspace_id),
+    LocalDB.getAll('accounts', ws.workspace_id),
+  ]);
+
+  const stuMap = new Map(students.map((s) => [String(s.id), s]));
+  const defaultAcc = accounts.find((a) => a.is_default) || accounts[0] || null;
+
+  const list = invoices
+    .filter((i) => (!month || i.billing_month === month) && (statusFilter === 'all' || i.status === statusFilter))
+    .sort((a, b) => Number(b.due || 0) - Number(a.due || 0));
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Monthly Fee Challans / ماہانہ فیس</h3>
+        <button type="button" id="gen-fees-btn" class="btn btn-primary btn-sm">Generate ${esc(month)} Challans / چالان بنائیں</button>
+      </div>
+      <div class="toolbar">
+        <input type="month" id="fee-month" value="${esc(month)}" />
+        <select id="fee-status">
+          <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All Status</option>
+          <option value="unpaid" ${statusFilter === 'unpaid' ? 'selected' : ''}>Unpaid</option>
+          <option value="partial" ${statusFilter === 'partial' ? 'selected' : ''}>Partial</option>
+          <option value="paid" ${statusFilter === 'paid' ? 'selected' : ''}>Paid</option>
+        </select>
+        ${
+          accounts.length
+            ? `<select id="fee-account">
+                ${accounts.map((a) => `<option value="${a.id}" ${defaultAcc && a.id === defaultAcc.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}
+              </select>`
+            : ''
+        }
+      </div>
+
+      ${
+        list.length === 0
+          ? `<div class="empty-state">No challans for ${esc(month)}. Click "Generate Challans" above.</div>`
+          : `<div class="table-wrap"><table>
+              <thead><tr><th>Challan #</th><th>Student</th><th>Amount</th><th>Paid</th><th>Due</th><th>Status</th><th></th></tr></thead>
+              <tbody>
+                ${list
+                  .map((inv) => {
+                    const stu = stuMap.get(String(inv.student_id));
+                    const pillCls = inv.status === 'paid' ? 'pill-ok' : inv.status === 'partial' ? 'pill-info' : 'pill-off';
+                    return `<tr>
+                      <td><strong>${esc(inv.number || '—')}</strong><br/><small style="color:var(--muted);">${esc(inv.billing_month)}</small></td>
+                      <td>${esc(stu?.name || `#${inv.student_id}`)}</td>
+                      <td>${esc(money(inv.amount))}</td>
+                      <td>${esc(money(inv.paid))}</td>
+                      <td><strong>${esc(money(inv.due))}</strong></td>
+                      <td><span class="pill ${pillCls}">${esc(inv.status)}</span></td>
+                      <td>
+                        ${
+                          Number(inv.due) > 0 && inv.status !== 'void'
+                            ? `<button type="button" class="btn btn-ok btn-sm collect-btn" data-id="${inv.id}">Collect</button>`
+                            : ''
+                        }
+                        <button type="button" class="btn btn-outline btn-sm print-fee-btn" data-id="${inv.id}">Print</button>
+                      </td>
+                    </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table></div>`
+      }
+    </div>
+  `;
+
+  el.querySelector('#fee-month').addEventListener('change', (e) => {
+    state.feeMonth = e.target.value;
+    rerender();
+  });
+  el.querySelector('#fee-status').addEventListener('change', (e) => {
+    state.feeStatus = e.target.value;
+    rerender();
+  });
+
+  el.querySelector('#gen-fees-btn').addEventListener('click', async () => {
+    const count = await SchoolStore.generateMonthlyInvoices(ws.workspace_id, month);
+    showToast(`Generated ${count} challan(s) locally! / ${count} چالان بن گئے`);
+    rerender();
+  });
+
+  el.querySelectorAll('.collect-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const inv = invoices.find((i) => String(i.id) === btn.dataset.id);
+      if (!inv) return;
+      const entered = window.prompt(`Collect fee for ${inv.number} (Due: Rs. ${inv.due}):`, String(inv.due));
+      if (entered === null) return;
+      const accEl = el.querySelector('#fee-account');
+      try {
+        await SchoolStore.collectFee(ws.workspace_id, inv, Number(entered), accEl ? accEl.value : null, todayStr());
+        showToast('Fee collected locally! / فیس وصول ہو گئی');
+        rerender();
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+
+  el.querySelectorAll('.print-fee-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const inv = invoices.find((i) => String(i.id) === btn.dataset.id);
+      if (!inv) return;
+      const stu = stuMap.get(String(inv.student_id));
+      const wsMeta = await LocalDB.getMeta(`workspace_${ws.workspace_id}`, {});
+      const win = window.open('', '_blank', 'width=420,height=600');
+      if (!win) return showToast('Allow pop-ups to print challan.');
+      win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${esc(inv.number)}</title>
+        <style>body{font-family:Segoe UI,sans-serif;padding:20px;color:#111}h2{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{border:1px solid #cbd5e1;padding:7px;font-size:13px;text-align:left}.muted{color:#64748b;font-size:12px}@media print{button{display:none}}</style>
+        </head><body>
+        <h2>${esc(wsMeta?.name || ws.name)}</h2>
+        <div class="muted">${esc(wsMeta?.invoice?.address || '')} ${esc(wsMeta?.invoice?.phone || '')}</div>
+        <hr/><h3>FEE CHALLAN: ${esc(inv.number)}</h3>
+        <table>
+          <tr><th>Student</th><td>${esc(stu?.name || `#${inv.student_id}`)}</td></tr>
+          <tr><th>Roll / Family</th><td>${esc(stu?.roll_no || '—')} ${stu?.family_code ? `/ ${esc(stu.family_code)}` : ''}</td></tr>
+          <tr><th>Billing Month</th><td>${esc(inv.billing_month)}</td></tr>
+          <tr><th>Total Fee</th><td><strong>${esc(money(inv.amount))}</strong></td></tr>
+          <tr><th>Paid</th><td>${esc(money(inv.paid))}</td></tr>
+          <tr><th>Balance Due</th><td><strong>${esc(money(inv.due))}</strong></td></tr>
+          <tr><th>Status</th><td>${esc(inv.status).toUpperCase()}</td></tr>
+        </table>
+        <p class="muted">${esc(wsMeta?.invoice?.footer || 'Thank you! — شکریہ')}</p>
+        <button onclick="window.print()" style="padding:8px 16px;font-weight:700;">Print Challan</button>
+        </body></html>`);
+      win.document.close();
+    });
+  });
+}
+
+export async function renderSync(el, ws, rerender, onLogout) {
+  const [queue, hasPin, serverUrl, lastBackup] = await Promise.all([
+    LocalDB.getAll('sync_queue', ws.workspace_id),
+    Auth.hasOfflinePin(),
+    getServerUrl(),
+    LocalDB.getMeta(`last_backup_${ws.workspace_id}`, null),
+  ]);
+
+  queue.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head">
+        <h3 class="card-title">Cloud Sync &amp; Backups / سنک اور بیک اپ</h3>
+        <span class="pill ${SyncState.serverOnline ? 'pill-ok' : 'pill-off'}">
+          <span class="dot"></span> ${SyncState.serverOnline ? 'Server Online' : 'Offline Mode'}
+        </span>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-top:0;">
+        Storage: <strong>${esc(LocalDB.driver().toUpperCase())}</strong> &bull;
+        Last Sync: <strong>${esc(shortTime(SyncState.lastSyncedAt))}</strong> &bull;
+        Last Cloud Backup: <strong>${esc(shortTime(lastBackup))}</strong>
+      </p>
+      ${SyncState.lastError ? `<div class="alert alert-err">${esc(SyncState.lastError)}</div>` : ''}
+      <div style="display:flex;gap:10px;flex-wrap:wrap;">
+        <button type="button" id="sync-now-btn" class="btn btn-primary" ${ws.is_demo ? 'disabled' : ''}>Sync Now / ابھی سنک کریں</button>
+        <button type="button" id="dl-backup-btn" class="btn btn-outline">Save Backup to Disk / ہارڈ ڈسک بیک اپ</button>
+        <button type="button" id="up-backup-btn" class="btn btn-outline" ${ws.is_demo ? 'disabled' : ''}>Upload Backup Online / آن لائن بیک اپ</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Offline PIN &amp; Server Settings</h3></div>
+      <div class="form-grid">
+        <div class="field">
+          <label>Offline App Lock PIN (${hasPin ? 'Active' : 'Not Set'})</label>
+          <div style="display:flex;gap:8px;">
+            <input type="password" inputmode="numeric" id="new-pin" placeholder="4-6 digits" style="flex:1;" />
+            <button type="button" id="save-pin-btn" class="btn btn-outline btn-sm">Set PIN</button>
+            ${hasPin ? `<button type="button" id="clear-pin-btn" class="btn btn-danger btn-sm">Remove</button>` : ''}
+          </div>
+        </div>
+        <div class="field">
+          <label>Server URL</label>
+          <div style="display:flex;gap:8px;">
+            <input type="url" id="srv-url" value="${esc(serverUrl)}" style="flex:1;" />
+            <button type="button" id="save-srv-btn" class="btn btn-outline btn-sm">Save</button>
+          </div>
+        </div>
+      </div>
+      <div style="margin-top:12px;">
+        <button type="button" id="logout-btn" class="btn btn-danger btn-sm">Sign Out / لاگ آؤٹ</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Offline Sync Queue (${queue.length})</h3></div>
+      ${
+        queue.length === 0
+          ? `<div class="empty-state">Queue is empty. All local changes are synced.</div>`
+          : `<div class="table-wrap"><table>
+              <thead><tr><th>Action</th><th>Status</th><th>Created</th><th>Details</th></tr></thead>
+              <tbody>
+                ${queue
+                  .slice(0, 60)
+                  .map((q) => {
+                    const cls = q.status === 'synced' ? 'pill-ok' : q.status === 'rejected' ? 'pill-err' : 'pill-off';
+                    return `<tr>
+                      <td><strong>${esc(q.type)}</strong><br/><small style="color:var(--muted);">${esc(q.client_tx_id)}</small></td>
+                      <td><span class="pill ${cls}">${esc(q.status)}</span></td>
+                      <td>${esc(shortTime(q.created_at))}</td>
+                      <td><small>${esc(q.message || (q.entity_id ? `Server #${q.entity_id}` : 'Waiting for server…'))}</small></td>
+                    </tr>`;
+                  })
+                  .join('')}
+              </tbody>
+            </table></div>`
+      }
+    </div>
+  `;
+
+  el.querySelector('#sync-now-btn')?.addEventListener('click', async () => {
+    showToast('Syncing with server…');
+    const res = await SyncEngine.syncNow();
+    if (res.offline) showToast('Server is offline. Data stays safe locally.');
+    else if (res.ok) showToast(`Synced! Pushed ${res.pushed || 0} item(s).`);
+    else if (res.error) showToast(`Sync failed: ${res.error}`);
+    rerender();
+  });
+
+  el.querySelector('#dl-backup-btn').addEventListener('click', async () => {
+    const file = await SyncEngine.downloadLocalBackup();
+    showToast(`Backup saved: ${file}`);
+  });
+
+  el.querySelector('#up-backup-btn')?.addEventListener('click', async () => {
+    try {
+      showToast('Uploading backup…');
+      await SyncEngine.uploadOnlineBackup('Manual backup from Apna App');
+      showToast('Backup uploaded to server! / آن لائن بیک اپ مکمل');
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  el.querySelector('#save-pin-btn').addEventListener('click', async () => {
+    try {
+      await Auth.setOfflinePin(el.querySelector('#new-pin').value);
+      showToast('Offline PIN saved!');
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  el.querySelector('#clear-pin-btn')?.addEventListener('click', async () => {
+    await Auth.clearOfflinePin();
+    showToast('Offline PIN removed.');
+    rerender();
+  });
+
+  el.querySelector('#save-srv-btn').addEventListener('click', async () => {
+    await setServerUrl(el.querySelector('#srv-url').value);
+    await SyncEngine.checkHealth();
+    showToast('Server URL updated.');
+    rerender();
+  });
+
+  el.querySelector('#logout-btn').addEventListener('click', async () => {
+    if (!window.confirm('Sign out of this workspace? Local data remains on this device.')) return;
+    await Auth.logout();
+    onLogout();
+  });
+}

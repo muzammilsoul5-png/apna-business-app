@@ -1,0 +1,11 @@
+{
+  "appId": "com.apnasahiwal.businessmanager",
+  "appName": "Apna Business Manager",
+  "webDir": "dist",
+  "android": {
+    "allowMixedContent": true
+  },
+  "server": {
+    "androidScheme": "https"
+  }
+}

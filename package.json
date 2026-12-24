@@ -1,0 +1,62 @@
+{
+  "name": "apna-sahiwal-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.js",
+  "description": "Apna Business Manager — Offline-First Desktop & Mobile App",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "electron:start": "vite build && electron .",
+    "dist:win": "vite build && electron-builder --win",
+    "android:sync": "vite build && cap sync android"
+  },
+  "build": {
+    "appId": "com.apnasahiwal.businessmanager",
+    "productName": "Apna Business Manager",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/sql.js/dist/sql-wasm.wasm"
+    ],
+    "win": {
+      "icon": "electron/icon.png",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Apna Business Manager"
+    }
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "vite": "^6.2.0"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/core": "^9.2.1",
+    "sql.js": "^1.17.0",
+    "xlsx": "^0.18.5"
+  }
+}

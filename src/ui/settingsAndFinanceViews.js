@@ -1,0 +1,287 @@
+import { LocalDB } from '../db/storage.js';
+import { Auth } from '../services/auth.js';
+import { getServerUrl, setServerUrl } from '../services/api.js';
+import { SyncEngine } from '../services/sync.js';
+import { todayStr } from '../services/school.js';
+import { esc, money, showToast } from './helpers.js';
+
+export async function renderExpensesAndCashbook(el, ws, rerender) {
+  const [expenses, invoices, sales, accounts] = await Promise.all([
+    LocalDB.getAll('expenses', ws.workspace_id),
+    LocalDB.getAll('fee_invoices', ws.workspace_id),
+    LocalDB.getAll('sales', ws.workspace_id),
+    LocalDB.getAll('accounts', ws.workspace_id),
+  ]);
+
+  expenses.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const feeIn = invoices.reduce((s, i) => s + Number(i.paid || 0), 0);
+  const saleIn = sales.reduce((s, i) => s + Number(i.paid || 0), 0);
+  const totalIn = feeIn + saleIn;
+  const totalOut = expenses.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const net = totalIn - totalOut;
+
+  el.innerHTML = `
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">Total Cash In / کل آمدن</div>
+        <div class="stat-value" style="color:var(--ok);">${esc(money(totalIn))}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Total Expenses / کل اخراجات</div>
+        <div class="stat-value" style="color:var(--danger);">${esc(money(totalOut))}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Net Cash Balance / موجودہ کیش</div>
+        <div class="stat-value" style="color:${net >= 0 ? 'var(--primary)' : 'var(--danger)'};">${esc(money(net))}</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Add Daily Expense / نیا خرچہ درج کریں</h3></div>
+      <form id="exp-form">
+        <div class="form-grid">
+          <div class="field"><label>Date</label><input id="exp-date" type="date" value="${todayStr()}" required /></div>
+          <div class="field"><label>Category / مد</label>
+            <select id="exp-cat">
+              <option value="Salary">Salary / تنخواہ</option>
+              <option value="Rent">Rent / کرایہ</option>
+              <option value="Electricity / Bills">Electricity &amp; Bills / بل</option>
+              <option value="Stationery / Supplies">Supplies / سامان</option>
+              <option value="Tea / Misc">Misc / متفرق</option>
+            </select>
+          </div>
+          <div class="field"><label>Amount (Rs.) *</label><input id="exp-amt" type="number" min="1" required /></div>
+          <div class="field"><label>Note / تفصیل</label><input id="exp-note" placeholder="Optional details" /></div>
+        </div>
+        <button type="submit" class="btn btn-primary">Save Expense Offline / خرچہ محفوظ کریں</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Expense History (${expenses.length})</h3></div>
+      ${
+        expenses.length === 0
+          ? `<div class="empty-state">No expenses recorded yet.</div>`
+          : `<div class="table-wrap"><table>
+              <thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Amount</th></tr></thead>
+              <tbody>
+                ${expenses
+                  .slice(0, 100)
+                  .map(
+                    (e) => `<tr>
+                      <td>${esc(e.date)}</td>
+                      <td><strong>${esc(e.category)}</strong></td>
+                      <td>${esc(e.note || '—')}</td>
+                      <td style="color:var(--danger);font-weight:700;">${esc(money(e.amount))}</td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table></div>`
+      }
+    </div>
+  `;
+
+  el.querySelector('#exp-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const amt = Number(el.querySelector('#exp-amt').value || 0);
+    if (amt <= 0) return;
+    await LocalDB.put('expenses', {
+      id: -Math.floor(Date.now() * 100 + Math.random() * 99),
+      workspace_id: ws.workspace_id,
+      date: el.querySelector('#exp-date').value || todayStr(),
+      category: el.querySelector('#exp-cat').value,
+      amount: amt,
+      account_id: accounts[0]?.id || null,
+      note: el.querySelector('#exp-note').value.trim() || null,
+      updated_at: new Date().toISOString(),
+    });
+    showToast('Expense saved locally! / خرچہ محفوظ ہو گیا');
+    rerender();
+  });
+}
+
+export async function renderReportsView(el, ws) {
+  const isSchool = ws.template === 'education';
+  if (isSchool) {
+    const [students, invoices] = await Promise.all([
+      LocalDB.getAll('students', ws.workspace_id),
+      LocalDB.getAll('fee_invoices', ws.workspace_id),
+    ]);
+    const stuMap = new Map(students.map((s) => [String(s.id), s]));
+    const unpaid = invoices.filter((i) => Number(i.due || 0) > 0 && i.status !== 'void');
+    const totalDue = unpaid.reduce((s, i) => s + Number(i.due || 0), 0);
+
+    el.innerHTML = `
+      <div class="card">
+        <div class="card-head">
+          <h3 class="card-title">Fee Defaulters Report / بقایا فیس لسٹ (${unpaid.length})</h3>
+          <span class="pill pill-err">Total Pending: ${esc(money(totalDue))}</span>
+        </div>
+        ${
+          unpaid.length === 0
+            ? `<div class="empty-state">All fee challans are paid!</div>`
+            : `<div class="table-wrap"><table>
+                <thead><tr><th>Student</th><th>Phone</th><th>Month</th><th>Due</th><th>WhatsApp</th></tr></thead>
+                <tbody>
+                  ${unpaid
+                    .map((i) => {
+                      const st = stuMap.get(String(i.student_id));
+                      const phone = String(st?.phone || '').replace(/[^0-9]/g, '');
+                      const waPhone = phone.startsWith('0') ? `92${phone.slice(1)}` : phone;
+                      const text = encodeURIComponent(
+                        `Assalam-o-Alaikum, Fee reminder for ${st?.name || 'Student'} (${i.billing_month}): Due Rs. ${i.due}. Please submit fee at ${ws.name}.`
+                      );
+                      return `<tr>
+                        <td><strong>${esc(st?.name || `#${i.student_id}`)}</strong></td>
+                        <td>${esc(st?.phone || '—')}</td>
+                        <td>${esc(i.billing_month)}</td>
+                        <td style="color:var(--danger);font-weight:700;">${esc(money(i.due))}</td>
+                        <td>${waPhone ? `<a class="btn btn-ok btn-sm" style="text-decoration:none;" target="_blank" href="https://wa.me/${waPhone}?text=${text}">WhatsApp Reminder</a>` : '—'}</td>
+                      </tr>`;
+                    })
+                    .join('')}
+                </tbody>
+              </table></div>`
+        }
+      </div>
+    `;
+  } else {
+    const [products, parties, sales] = await Promise.all([
+      LocalDB.getAll('products', ws.workspace_id),
+      LocalDB.getAll('parties', ws.workspace_id),
+      LocalDB.getAll('sales', ws.workspace_id),
+    ]);
+    const lowStock = products.filter((p) => p.track_stock && Number(p.stock_qty || 0) <= Number(p.low_stock_alert || 0));
+    const debtors = parties.filter((p) => Number(p.balance || 0) > 0);
+    const totalSales = sales.reduce((s, x) => s + Number(x.total || 0), 0);
+
+    el.innerHTML = `
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-label">Total Sales Recorded</div><div class="stat-value" style="color:var(--ok);">${esc(money(totalSales))}</div></div>
+        <div class="stat-card"><div class="stat-label">Low Stock Items</div><div class="stat-value" style="color:var(--danger);">${lowStock.length}</div></div>
+        <div class="stat-card"><div class="stat-label">Customers With Due</div><div class="stat-value" style="color:var(--warn);">${debtors.length}</div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3 class="card-title">Low Stock Alert / کم اسٹاک لسٹ</h3></div>
+        ${
+          lowStock.length === 0
+            ? `<div class="empty-state">All items are well stocked.</div>`
+            : `<div class="table-wrap"><table>
+                <thead><tr><th>Product</th><th>Current Stock</th><th>Alert Level</th></tr></thead>
+                <tbody>${lowStock.map((p) => `<tr><td><strong>${esc(p.name)}</strong></td><td style="color:var(--danger);font-weight:700;">${p.stock_qty}</td><td>${p.low_stock_alert}</td></tr>`).join('')}</tbody>
+              </table></div>`
+        }
+      </div>
+    `;
+  }
+}
+
+export async function renderSettingsView(el, ws, rerender, onLogout) {
+  const [wsMeta, hasPin, serverUrl] = await Promise.all([
+    LocalDB.getMeta(`workspace_${ws.workspace_id}`, {}),
+    Auth.hasOfflinePin(),
+    getServerUrl(),
+  ]);
+  const dbPath =
+    typeof window !== 'undefined' && window.apnaNativeDb?.getDbFilePath
+      ? await window.apnaNativeDb.getDbFilePath()
+      : 'Browser IndexedDB (Local Device)';
+
+  el.innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">School / Business Profile Settings / سیٹنگز</h3></div>
+      <form id="ws-settings-form">
+        <div class="form-grid">
+          <div class="field"><label>School / Business Name</label><input id="set-name" value="${esc(wsMeta?.name || ws.name)}" required /></div>
+          <div class="field"><label>Phone Number (Prints on Challan/Bill)</label><input id="set-phone" value="${esc(wsMeta?.invoice?.phone || '')}" placeholder="0300-1234567" /></div>
+          <div class="field"><label>Address</label><input id="set-addr" value="${esc(wsMeta?.invoice?.address || '')}" placeholder="Sahiwal, Punjab" /></div>
+          <div class="field"><label>Receipt / Challan Footer Note</label><input id="set-footer" value="${esc(wsMeta?.invoice?.footer || 'Thank you! — شکریہ')}" /></div>
+        </div>
+        <div style="margin:8px 0 14px;">
+          <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer;">
+            <input type="checkbox" id="set-family" ${wsMeta?.has_family_billing ? 'checked' : ''} />
+            Enable Family Code &amp; Parent Portal PIN Access (چائلڈ / پیرنٹ ایکسیس)
+          </label>
+        </div>
+        <button type="submit" class="btn btn-primary">Save Profile Settings / سیٹنگز محفوظ کریں</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Security, Offline PIN &amp; Server</h3></div>
+      <div class="form-grid">
+        <div class="field">
+          <label>Offline App Lock PIN (${hasPin ? 'Active' : 'Not Set'})</label>
+          <div style="display:flex;gap:8px;">
+            <input type="password" inputmode="numeric" id="set-pin" placeholder="4-6 digits" style="flex:1;" />
+            <button type="button" id="set-pin-btn" class="btn btn-outline btn-sm">Set PIN</button>
+            ${hasPin ? `<button type="button" id="rm-pin-btn" class="btn btn-danger btn-sm">Remove</button>` : ''}
+          </div>
+        </div>
+        <div class="field">
+          <label>Online Sync Server URL</label>
+          <div style="display:flex;gap:8px;">
+            <input type="url" id="set-srv" value="${esc(serverUrl)}" style="flex:1;" />
+            <button type="button" id="set-srv-btn" class="btn btn-outline btn-sm">Save</button>
+          </div>
+        </div>
+      </div>
+      <p style="font-size:12px;color:var(--muted);margin:10px 0;">
+        Hard Disk Database File: <strong>${esc(dbPath)}</strong>
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
+        <button type="button" id="set-switch-btn" class="btn btn-danger btn-sm">Switch Workspace / Sign Out</button>
+      </div>
+    </div>
+  `;
+
+  el.querySelector('#ws-settings-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const updatedMeta = {
+      ...wsMeta,
+      name: el.querySelector('#set-name').value.trim() || ws.name,
+      has_family_billing: el.querySelector('#set-family').checked,
+      invoice: {
+        ...(wsMeta?.invoice || {}),
+        phone: el.querySelector('#set-phone').value.trim(),
+        address: el.querySelector('#set-addr').value.trim(),
+        footer: el.querySelector('#set-footer').value.trim(),
+      },
+    };
+    await LocalDB.setMeta(`workspace_${ws.workspace_id}`, updatedMeta);
+    await Auth.setActiveWorkspace({ ...ws, name: updatedMeta.name });
+    showToast('Settings saved locally! / سیٹنگز محفوظ ہو گئیں');
+    rerender();
+  });
+
+  el.querySelector('#set-pin-btn').addEventListener('click', async () => {
+    try {
+      await Auth.setOfflinePin(el.querySelector('#set-pin').value);
+      showToast('Offline PIN saved!');
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  el.querySelector('#rm-pin-btn')?.addEventListener('click', async () => {
+    await Auth.clearOfflinePin();
+    showToast('Offline PIN removed.');
+    rerender();
+  });
+
+  el.querySelector('#set-srv-btn').addEventListener('click', async () => {
+    await setServerUrl(el.querySelector('#set-srv').value);
+    await SyncEngine.checkHealth();
+    showToast('Server URL saved.');
+    rerender();
+  });
+
+  el.querySelector('#set-switch-btn').addEventListener('click', async () => {
+    if (!window.confirm('Sign out or switch software category? Your local data stays safe on disk.')) return;
+    await Auth.logout();
+    onLogout();
+  });
+}

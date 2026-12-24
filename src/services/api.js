@@ -1,0 +1,126 @@
+import { LocalDB } from '../db/storage.js';
+
+export const DEFAULT_SERVER_URL = 'https://apnasahiwal.com';
+
+export async function getServerUrl() {
+  const saved = await LocalDB.getMeta('server_url', DEFAULT_SERVER_URL);
+  return String(saved || DEFAULT_SERVER_URL).replace(/\/+$/, '');
+}
+
+export async function setServerUrl(url) {
+  const clean = String(url || DEFAULT_SERVER_URL).trim().replace(/\/+$/, '');
+  await LocalDB.setMeta('server_url', clean || DEFAULT_SERVER_URL);
+  return clean || DEFAULT_SERVER_URL;
+}
+
+async function request(path, { method = 'GET', token = null, body = null, timeoutMs = 10000, isForm = false } = {}) {
+  const base = await getServerUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  const headers = { Accept: 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (body && !isForm) headers['Content-Type'] = 'application/json';
+
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers,
+      body: body ? (isForm ? body : JSON.stringify(body)) : undefined,
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    if (!res.ok) {
+      const err = new Error(json?.message || `Server error (${res.status})`);
+      err.status = res.status;
+      err.payload = json;
+      throw err;
+    }
+    return json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export const Api = {
+  health() {
+    return request('/api/v1/health', { timeoutMs: 5000 });
+  },
+
+  devicePing(token, payload) {
+    return request('/api/v1/bm/device-ping', {
+      method: 'POST',
+      token,
+      body: payload,
+      timeoutMs: 6000,
+    });
+  },
+
+  login(email, password, deviceName) {
+    return request('/api/v1/auth/login', {
+      method: 'POST',
+      body: { email, password, device_name: deviceName },
+      timeoutMs: 12000,
+    });
+  },
+
+  workspaces(token) {
+    return request('/api/v1/bm/workspaces', { token });
+  },
+
+  schoolBootstrap(token, businessId) {
+    return request(`/api/v1/bm/${businessId}/school/bootstrap`, { token, timeoutMs: 25000 });
+  },
+
+  schoolPull(token, businessId, since) {
+    const q = encodeURIComponent(since);
+    return request(`/api/v1/bm/${businessId}/school/pull?since=${q}`, { token, timeoutMs: 20000 });
+  },
+
+  schoolPush(token, businessId, deviceId, operations) {
+    return request(`/api/v1/bm/${businessId}/school/push`, {
+      method: 'POST',
+      token,
+      body: { device_id: deviceId, operations },
+      timeoutMs: 25000,
+    });
+  },
+
+  posBootstrap(token, businessId) {
+    return request(`/api/v1/bm/${businessId}/pos/bootstrap`, { token, timeoutMs: 25000 });
+  },
+
+  posPull(token, businessId, since) {
+    const q = encodeURIComponent(since);
+    return request(`/api/v1/bm/${businessId}/pos/pull?since=${q}`, { token, timeoutMs: 20000 });
+  },
+
+  posPush(token, businessId, deviceId, operations) {
+    return request(`/api/v1/bm/${businessId}/pos/push`, {
+      method: 'POST',
+      token,
+      body: { device_id: deviceId, operations },
+      timeoutMs: 25000,
+    });
+  },
+
+  uploadBackup(token, businessId, formData) {
+    return request(`/api/v1/bm/${businessId}/backups`, {
+      method: 'POST',
+      token,
+      body: formData,
+      isForm: true,
+      timeoutMs: 60000,
+    });
+  },
+
+  listBackups(token, businessId) {
+    return request(`/api/v1/bm/${businessId}/backups`, { token });
+  },
+};
