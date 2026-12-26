@@ -53,6 +53,12 @@ export const Api = {
     return request('/api/v1/health', { timeoutMs: 5000 });
   },
 
+  checkAppVersion(version, platform) {
+    const v = encodeURIComponent(version || '1.0.0');
+    const p = encodeURIComponent(platform || 'web');
+    return request(`/api/v1/bm/app-version?version=${v}&platform=${p}`, { timeoutMs: 8000 });
+  },
+
   devicePing(token, payload) {
     return request('/api/v1/bm/device-ping', {
       method: 'POST',
@@ -67,6 +73,30 @@ export const Api = {
       method: 'POST',
       body: { email, password, device_name: deviceName },
       timeoutMs: 12000,
+    });
+  },
+
+  sendOtp(email, purpose = 'reset_password') {
+    return request('/api/v1/auth/otp/send', {
+      method: 'POST',
+      body: { email, purpose },
+      timeoutMs: 15000,
+    });
+  },
+
+  resetPasswordWithOtp(email, otp, password, deviceName) {
+    return request('/api/v1/auth/otp/reset-password', {
+      method: 'POST',
+      body: { email, otp, password, device_name: deviceName },
+      timeoutMs: 15000,
+    });
+  },
+
+  verifyOtp(email, otp) {
+    return request('/api/v1/auth/otp/verify', {
+      method: 'POST',
+      body: { email, otp },
+      timeoutMs: 15000,
     });
   },
 

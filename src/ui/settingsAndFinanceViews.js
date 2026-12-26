@@ -1,5 +1,7 @@
 import { LocalDB } from '../db/storage.js';
 import { Auth } from '../services/auth.js';
+import { Biometric } from '../services/biometric.js';
+import { AppUpdater } from '../services/updater.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
 import { SyncEngine } from '../services/sync.js';
 import { todayStr } from '../services/school.js';
@@ -179,9 +181,11 @@ export async function renderReportsView(el, ws) {
 }
 
 export async function renderSettingsView(el, ws, rerender, onLogout) {
-  const [wsMeta, hasPin, serverUrl] = await Promise.all([
+  const [wsMeta, hasPin, bioEnabled, bioAvailable, serverUrl] = await Promise.all([
     LocalDB.getMeta(`workspace_${ws.workspace_id}`, {}),
     Auth.hasOfflinePin(),
+    Auth.isBiometricEnabled(),
+    Biometric.isAvailable(),
     getServerUrl(),
   ]);
   const dbPath =
@@ -220,6 +224,18 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
             ${hasPin ? `<button type="button" id="rm-pin-btn" class="btn btn-danger btn-sm">Remove</button>` : ''}
           </div>
         </div>
+        ${
+          bioAvailable
+            ? `<div class="field">
+                <label>Mobile Fingerprint / Face Lock / Phone PIN</label>
+                <div style="display:flex;align-items:center;gap:10px;padding:6px 0;">
+                  <button type="button" id="toggle-bio-btn" class="btn ${bioEnabled ? 'btn-ok' : 'btn-outline'} btn-sm">
+                    ${bioEnabled ? '✓ Biometric Lock ON (Tap to Disable)' : '🔓 Enable Fingerprint / Face Lock'}
+                  </button>
+                </div>
+              </div>`
+            : ''
+        }
         <div class="field">
           <label>Online Sync Server URL</label>
           <div style="display:flex;gap:8px;">
@@ -229,9 +245,10 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
         </div>
       </div>
       <p style="font-size:12px;color:var(--muted);margin:10px 0;">
-        Hard Disk Database File: <strong>${esc(dbPath)}</strong>
+        Hard Disk Database File: <strong>${esc(dbPath)}</strong> &nbsp;&bull;&nbsp; App Version: <strong>v${esc(AppUpdater.getCurrentVersion())}</strong>
       </p>
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
+        <button type="button" id="check-update-btn" class="btn btn-outline btn-sm">🔄 Check for App Updates / نئی اپ ڈیٹ چیک کریں</button>
         <button type="button" id="set-switch-btn" class="btn btn-danger btn-sm">Switch Workspace / Sign Out</button>
       </div>
     </div>
@@ -272,11 +289,43 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
     rerender();
   });
 
+  el.querySelector('#toggle-bio-btn')?.addEventListener('click', async () => {
+    if (bioEnabled) {
+      await Auth.setBiometricEnabled(false);
+      showToast('Fingerprint / Face Lock disabled.');
+      rerender();
+      return;
+    }
+    const ok = await Biometric.authenticate({
+      title: 'Enable Biometric Lock',
+      subtitle: 'Verify your Fingerprint, Face Lock or Phone PIN',
+    });
+    if (ok) {
+      await Auth.setBiometricEnabled(true);
+      showToast('Fingerprint / Face Lock enabled!');
+      rerender();
+    } else {
+      showToast('Verification cancelled.');
+    }
+  });
+
   el.querySelector('#set-srv-btn').addEventListener('click', async () => {
     await setServerUrl(el.querySelector('#set-srv').value);
     await SyncEngine.checkHealth();
     showToast('Server URL saved.');
     rerender();
+  });
+
+  el.querySelector('#check-update-btn')?.addEventListener('click', async () => {
+    const btn = el.querySelector('#check-update-btn');
+    btn.disabled = true;
+    btn.textContent = 'Checking…';
+    try {
+      await AppUpdater.check({ manual: true });
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔄 Check for App Updates / نئی اپ ڈیٹ چیک کریں';
+    }
   });
 
   el.querySelector('#set-switch-btn').addEventListener('click', async () => {

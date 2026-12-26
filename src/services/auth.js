@@ -80,6 +80,44 @@ export const Auth = {
     return { session, workspaces: list };
   },
 
+  async loginWithOtpReset(email, otp, newPassword) {
+    const deviceId = await this.getDeviceId();
+    const platform = detectPlatform();
+    const deviceName = `ApnaApp-${platform}-${deviceId.slice(-6)}`;
+    const res = await Api.resetPasswordWithOtp(email, otp, newPassword, deviceName);
+
+    const session = {
+      token: res.token,
+      user: res.user,
+      logged_in_at: new Date().toISOString(),
+    };
+    await LocalDB.setMeta('session', session);
+
+    const wsRes = await Api.workspaces(res.token);
+    const list = wsRes.workspaces || [];
+    await LocalDB.setMeta('workspaces_list', list);
+
+    return { session, workspaces: list };
+  },
+
+  async isBiometricEnabled() {
+    const val = await LocalDB.getMeta('biometric_lock_enabled', false);
+    return !!val;
+  },
+
+  async setBiometricEnabled(enabled) {
+    await LocalDB.setMeta('biometric_lock_enabled', !!enabled);
+  },
+
+  async hasSeenPinPrompt() {
+    const val = await LocalDB.getMeta('pin_prompt_seen', false);
+    return !!val;
+  },
+
+  async markPinPromptSeen() {
+    await LocalDB.setMeta('pin_prompt_seen', true);
+  },
+
   async hasOfflinePin() {
     const hash = await LocalDB.getMeta('offline_pin_hash', null);
     return !!hash;

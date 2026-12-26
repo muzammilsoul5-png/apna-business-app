@@ -1,6 +1,8 @@
 import { LocalDB } from './db/storage.js';
 import { Auth } from './services/auth.js';
+import { Biometric } from './services/biometric.js';
 import { SyncEngine, onSyncChange, SyncState } from './services/sync.js';
+import { AppUpdater } from './services/updater.js';
 import { renderLoginView, renderPinLock } from './ui/loginView.js';
 import {
   renderDashboard,
@@ -162,6 +164,7 @@ async function renderAppShell() {
         <header class="topbar">
           <div class="topbar-title">${esc(navItems.find((n) => n.id === appState.tab)?.label || 'Apna Manager')}</div>
           <div class="topbar-right">
+            <button type="button" id="top-update-pill" class="btn btn-sm" style="display:none;background:#0f766e;color:#ffffff;border:none;font-weight:700;">⬆️ Update</button>
             <span id="live-sync-pill" class="pill pill-off"><span class="dot"></span> Checking…</span>
             ${
               !ws.is_demo
@@ -184,6 +187,14 @@ async function renderAppShell() {
   `;
 
   updateStatusPill();
+
+  const updatePill = root.querySelector('#top-update-pill');
+  const currentUpdate = AppUpdater.getLatestUpdateInfo();
+  if (updatePill && currentUpdate?.update_available) {
+    updatePill.style.display = 'inline-flex';
+    updatePill.textContent = `⬆️ Update v${currentUpdate.latest_version}`;
+    updatePill.addEventListener('click', () => AppUpdater.showModal(currentUpdate));
+  }
 
   root.querySelectorAll('[data-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -237,6 +248,17 @@ async function boot() {
     await LocalDB.init();
     onSyncChange(() => updateStatusPill());
     SyncEngine.sendDevicePing('open');
+    AppUpdater.onUpdateAvailable((info) => {
+      const pill = document.getElementById('top-update-pill');
+      if (pill && info?.update_available) {
+        pill.style.display = 'inline-flex';
+        pill.textContent = `⬆️ Update v${info.latest_version}`;
+        pill.onclick = () => AppUpdater.showModal(info);
+      }
+    });
+    setTimeout(() => {
+      AppUpdater.check({ manual: false });
+    }, 2000);
 
     const session = await Auth.getSession();
     const active = await Auth.getActiveWorkspace();
@@ -245,8 +267,13 @@ async function boot() {
       if (!active.is_demo) {
         SyncEngine.startAutoSync(30000);
       }
-      const hasPin = await Auth.hasOfflinePin();
-      if (hasPin && !appState.pinUnlocked) {
+      const [hasPin, bioEnabled, bioAvailable] = await Promise.all([
+        Auth.hasOfflinePin(),
+        Auth.isBiometricEnabled(),
+        Biometric.isAvailable(),
+      ]);
+      const shouldLock = hasPin || (bioEnabled && bioAvailable);
+      if (shouldLock && !appState.pinUnlocked) {
         return renderPinLock(root, () => {
           appState.pinUnlocked = true;
           renderAppShell();

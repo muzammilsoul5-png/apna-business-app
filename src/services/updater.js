@@ -1,0 +1,160 @@
+import { Api } from './api.js';
+import { detectPlatform } from './auth.js';
+import { LocalDB } from '../db/storage.js';
+import { APP_VERSION } from '../config/version.js';
+import { esc, showToast } from '../ui/helpers.js';
+
+const SNOOZE_MS = 6 * 60 * 60 * 1000; // 6 hours snooze when user clicks "Later"
+const MODAL_ID = 'apna-update-modal-overlay';
+
+let latestUpdateInfo = null;
+const updateListeners = new Set();
+
+function notifyListeners() {
+  for (const fn of updateListeners) {
+    try {
+      fn(latestUpdateInfo);
+    } catch {}
+  }
+}
+
+export const AppUpdater = {
+  getCurrentVersion() {
+    return APP_VERSION;
+  },
+
+  getLatestUpdateInfo() {
+    return latestUpdateInfo;
+  },
+
+  onUpdateAvailable(fn) {
+    updateListeners.add(fn);
+    if (latestUpdateInfo?.update_available) {
+      fn(latestUpdateInfo);
+    }
+    return () => updateListeners.delete(fn);
+  },
+
+  async check({ manual = false } = {}) {
+    const platform = detectPlatform();
+    try {
+      const info = await Api.checkAppVersion(APP_VERSION, platform);
+      latestUpdateInfo = info;
+      notifyListeners();
+
+      if (!info?.update_available) {
+        if (manual) {
+          showToast(`You are on the latest version (v${APP_VERSION})! / آپ کی ایپ اپ ڈیٹ ہے`);
+        }
+        return info;
+      }
+
+      if (!manual && !info.force_update) {
+        const snooze = await LocalDB.getMeta('update_snooze', null);
+        if (
+          snooze &&
+          snooze.version === info.latest_version &&
+          Date.now() - Number(snooze.at || 0) < SNOOZE_MS
+        ) {
+          return info;
+        }
+      }
+
+      this.showModal(info);
+      return info;
+    } catch {
+      if (manual) {
+        showToast('Could not check updates (offline). / انٹرنیٹ چیک کریں');
+      }
+      return null;
+    }
+  },
+
+  showModal(info = latestUpdateInfo) {
+    if (!info?.update_available) return;
+    const existing = document.getElementById(MODAL_ID);
+    if (existing) existing.remove();
+
+    const platform = detectPlatform();
+    const isAndroid = platform === 'android';
+    const sizeText = info.file_size_mb ? ` (${info.file_size_mb} MB)` : '';
+    const downloadUrl = info.download_url || info.download_page_url || 'https://apnasahiwal.com/download-app';
+    const isForced = !!info.force_update;
+
+    const overlay = document.createElement('div');
+    overlay.id = MODAL_ID;
+    overlay.style.cssText = [
+      'position:fixed',
+      'inset:0',
+      'z-index:99999',
+      'background:rgba(15,23,42,0.72)',
+      'backdrop-filter:blur(4px)',
+      'display:flex',
+      'align-items:center',
+      'justify-content:center',
+      'padding:16px',
+    ].join(';');
+
+    overlay.innerHTML = `
+      <div style="width:100%;max-width:440px;background:#ffffff;color:#0f172a;border-radius:18px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.35);font-family:inherit;">
+        <div style="background:linear-gradient(135deg,#0f766e,#0d9488);padding:20px 22px;color:#ffffff;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <span style="font-size:11px;font-weight:800;letter-spacing:0.6px;text-transform:uppercase;background:rgba(255,255,255,0.18);padding:4px 10px;border-radius:999px;">
+              🚀 App Update
+            </span>
+            <span style="font-size:12px;font-weight:700;opacity:0.95;">
+              v${esc(APP_VERSION)} → v${esc(info.latest_version)}
+            </span>
+          </div>
+          <h3 style="margin:12px 0 0;font-size:18px;font-weight:800;line-height:1.3;">
+            ${esc(info.release_title || 'New Update Available / نئی اپ ڈیٹ دستیاب ہے')}
+          </h3>
+        </div>
+
+        <div style="padding:20px 22px;">
+          ${
+            info.release_notes
+              ? `<div style="font-size:13px;line-height:1.6;color:#334155;margin-bottom:10px;">${esc(info.release_notes)}</div>`
+              : ''
+          }
+          ${
+            info.release_notes_ur
+              ? `<div dir="rtl" style="font-size:13px;line-height:1.8;color:#334155;text-align:right;margin-bottom:14px;padding:10px 12px;background:#f0fdfa;border-radius:10px;border:1px solid #ccfbf1;">${esc(info.release_notes_ur)}</div>`
+              : ''
+          }
+
+          <div style="font-size:12px;color:#0f766e;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:16px;line-height:1.5;">
+            ✓ <strong>Your saved offline data stays 100% safe.</strong><br/>
+            <span dir="rtl" style="display:block;text-align:right;margin-top:2px;">آپ کا محفوظ آف لائن ڈیٹا بالکل محفوظ رہے گا۔</span>
+          </div>
+
+          <a href="${esc(downloadUrl)}" target="_blank" rel="noopener" id="apna-update-download-btn"
+             style="display:block;width:100%;text-align:center;text-decoration:none;padding:13px 16px;border-radius:12px;font-weight:800;font-size:14px;background:linear-gradient(135deg,#0f766e,#0d9488);color:#ffffff;box-sizing:border-box;">
+            ⬇️ ${isAndroid ? 'Download & Update APK' : 'Download & Update Installer'}${esc(sizeText)} / ابھی اپ ڈیٹ کریں
+          </a>
+
+          ${
+            !isForced
+              ? `<button type="button" id="apna-update-later-btn"
+                   style="margin-top:10px;width:100%;padding:10px 14px;border-radius:10px;border:1px solid #cbd5e1;background:#ffffff;color:#475569;font-weight:700;font-size:13px;cursor:pointer;">
+                   Later / بعد میں یاد دلائیں
+                 </button>`
+              : `<div style="margin-top:10px;text-align:center;font-size:11px;color:#dc2626;font-weight:700;">
+                   This update is required to continue syncing safely. / یہ لازمی اپ ڈیٹ ہے۔
+                 </div>`
+          }
+        </div>
+      </div>
+    `;
+
+    document.body.appendChild(overlay);
+
+    overlay.querySelector('#apna-update-later-btn')?.addEventListener('click', async () => {
+      await LocalDB.setMeta('update_snooze', {
+        version: info.latest_version,
+        at: Date.now(),
+      });
+      overlay.remove();
+    });
+  },
+};

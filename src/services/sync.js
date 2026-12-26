@@ -1,6 +1,7 @@
 import { LocalDB } from '../db/storage.js';
 import { Api } from './api.js';
 import { Auth, detectPlatform } from './auth.js';
+import { APP_VERSION } from '../config/version.js';
 
 const listeners = new Set();
 
@@ -236,7 +237,7 @@ export const SyncEngine = {
         device_id: deviceId,
         platform: detectPlatform(),
         device_name: `ApnaApp-${detectPlatform()}`,
-        app_version: '1.0.0',
+        app_version: APP_VERSION,
         workspace_id: active && !active.is_demo ? active.workspace_id : null,
         template: active?.template || null,
         event,
@@ -445,7 +446,7 @@ export const SyncEngine = {
     fd.append('device_id', deviceId);
     fd.append('device_name', `ApnaApp (${detectPlatform()})`);
     fd.append('platform', detectPlatform());
-    fd.append('app_version', '1.0.0');
+    fd.append('app_version', APP_VERSION);
     fd.append('note', note);
     if (sha256) fd.append('sha256', sha256);
 
