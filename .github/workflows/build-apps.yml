@@ -50,16 +50,23 @@ jobs:
           path: upload-apk/Apna-Business-Manager.apk
 
       - name: Auto-Upload APK to Hostinger (public/downloads)
-        if: ${{ secrets.HOSTINGER_HOST != '' && secrets.HOSTINGER_USER != '' && secrets.HOSTINGER_PASS != '' }}
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.HOSTINGER_HOST }}
-          username: ${{ secrets.HOSTINGER_USER }}
-          password: ${{ secrets.HOSTINGER_PASS }}
-          port: ${{ secrets.HOSTINGER_PORT || 65002 }}
-          source: "upload-apk/Apna-Business-Manager.apk"
-          target: "${{ secrets.HOSTINGER_APP_DOWNLOADS_PATH || 'domains/apnasahiwal.com/public_html/public/downloads' }}"
-          strip_components: 1
+        env:
+          HOST: ${{ secrets.HOSTINGER_HOST }}
+          USER: ${{ secrets.HOSTINGER_USER }}
+          SSHPASS: ${{ secrets.HOSTINGER_PASS }}
+          PORT: ${{ secrets.HOSTINGER_PORT }}
+          TARGET: ${{ secrets.HOSTINGER_APP_DOWNLOADS_PATH }}
+        run: |
+          if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$SSHPASS" ]; then
+            echo "Hostinger secrets not configured — skipping auto-upload."
+            exit 0
+          fi
+          PORT="${PORT:-65002}"
+          TARGET="${TARGET:-domains/apnasahiwal.com/public_html/public/downloads}"
+          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+          sshpass -e ssh -p "$PORT" -o StrictHostKeyChecking=no "${USER}@${HOST}" "mkdir -p '${TARGET}'"
+          sshpass -e scp -P "$PORT" -o StrictHostKeyChecking=no upload-apk/Apna-Business-Manager.apk "${USER}@${HOST}:${TARGET}/Apna-Business-Manager.apk"
+          echo "Uploaded Apna-Business-Manager.apk to Hostinger!"
 
   build-windows-exe:
     name: Build Windows Installer (.exe)
@@ -101,20 +108,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download built EXE artifact
-        if: ${{ secrets.HOSTINGER_HOST != '' && secrets.HOSTINGER_USER != '' && secrets.HOSTINGER_PASS != '' }}
         uses: actions/download-artifact@v4
         with:
           name: Apna-Business-Manager-Windows-EXE
           path: upload-exe
 
       - name: Auto-Upload EXE to Hostinger (public/downloads)
-        if: ${{ secrets.HOSTINGER_HOST != '' && secrets.HOSTINGER_USER != '' && secrets.HOSTINGER_PASS != '' }}
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.HOSTINGER_HOST }}
-          username: ${{ secrets.HOSTINGER_USER }}
-          password: ${{ secrets.HOSTINGER_PASS }}
-          port: ${{ secrets.HOSTINGER_PORT || 65002 }}
-          source: "upload-exe/Apna-Business-Manager-Setup.exe"
-          target: "${{ secrets.HOSTINGER_APP_DOWNLOADS_PATH || 'domains/apnasahiwal.com/public_html/public/downloads' }}"
-          strip_components: 1
+        env:
+          HOST: ${{ secrets.HOSTINGER_HOST }}
+          USER: ${{ secrets.HOSTINGER_USER }}
+          SSHPASS: ${{ secrets.HOSTINGER_PASS }}
+          PORT: ${{ secrets.HOSTINGER_PORT }}
+          TARGET: ${{ secrets.HOSTINGER_APP_DOWNLOADS_PATH }}
+        run: |
+          if [ -z "$HOST" ] || [ -z "$USER" ] || [ -z "$SSHPASS" ]; then
+            echo "Hostinger secrets not configured — skipping auto-upload."
+            exit 0
+          fi
+          PORT="${PORT:-65002}"
+          TARGET="${TARGET:-domains/apnasahiwal.com/public_html/public/downloads}"
+          sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+          sshpass -e ssh -p "$PORT" -o StrictHostKeyChecking=no "${USER}@${HOST}" "mkdir -p '${TARGET}'"
+          sshpass -e scp -P "$PORT" -o StrictHostKeyChecking=no upload-exe/Apna-Business-Manager-Setup.exe "${USER}@${HOST}:${TARGET}/Apna-Business-Manager-Setup.exe"
+          echo "Uploaded Apna-Business-Manager-Setup.exe to Hostinger!"
