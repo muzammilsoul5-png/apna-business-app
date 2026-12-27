@@ -38,10 +38,11 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Prepare named APK file
+      - name: Prepare named APK & OTA live-update bundle
         run: |
           mkdir -p upload-apk
           cp android/app/build/outputs/apk/debug/app-debug.apk upload-apk/Apna-Business-Manager.apk
+          (cd dist && zip -qr ../upload-apk/apna-app-ota.zip .)
 
       - name: Upload Android APK artifact (backup)
         uses: actions/upload-artifact@v4
@@ -49,7 +50,7 @@ jobs:
           name: Apna-Business-Manager-Android-APK
           path: upload-apk/Apna-Business-Manager.apk
 
-      - name: Auto-Upload APK to Hostinger (public/downloads)
+      - name: Auto-Upload APK & OTA Bundle to Hostinger (public/downloads)
         env:
           HOST: ${{ secrets.HOSTINGER_HOST }}
           USER: ${{ secrets.HOSTINGER_USER }}
@@ -65,8 +66,8 @@ jobs:
           TARGET="${TARGET:-domains/apnasahiwal.com/public_html/public/downloads}"
           sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
           sshpass -e ssh -p "$PORT" -o StrictHostKeyChecking=no "${USER}@${HOST}" "mkdir -p '${TARGET}'"
-          sshpass -e scp -P "$PORT" -o StrictHostKeyChecking=no upload-apk/Apna-Business-Manager.apk "${USER}@${HOST}:${TARGET}/Apna-Business-Manager.apk"
-          echo "Uploaded Apna-Business-Manager.apk to Hostinger!"
+          sshpass -e scp -P "$PORT" -o StrictHostKeyChecking=no upload-apk/Apna-Business-Manager.apk upload-apk/apna-app-ota.zip "${USER}@${HOST}:${TARGET}/"
+          echo "Uploaded Apna-Business-Manager.apk and apna-app-ota.zip to Hostinger!"
 
   build-windows-exe:
     name: Build Windows Installer (.exe)
