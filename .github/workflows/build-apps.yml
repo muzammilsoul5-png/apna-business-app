@@ -1,4 +1,4 @@
-name: Build Android APK & Windows EXE
+name: Build & Auto-Upload Android APK & Windows EXE
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-android-apk:
-    name: Build Android App (.apk)
+    name: Build & Upload Android App (.apk)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -38,14 +38,31 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload Android APK artifact
+      - name: Prepare named APK file
+        run: |
+          mkdir -p upload-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk upload-apk/Apna-Business-Manager.apk
+
+      - name: Upload Android APK artifact (backup)
         uses: actions/upload-artifact@v4
         with:
           name: Apna-Business-Manager-Android-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: upload-apk/Apna-Business-Manager.apk
+
+      - name: Auto-Upload APK to Hostinger (public/downloads)
+        if: ${{ secrets.HOSTINGER_HOST != '' && secrets.HOSTINGER_USER != '' && secrets.HOSTINGER_PASS != '' }}
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.HOSTINGER_HOST }}
+          username: ${{ secrets.HOSTINGER_USER }}
+          password: ${{ secrets.HOSTINGER_PASS }}
+          port: ${{ secrets.HOSTINGER_PORT || 65002 }}
+          source: "upload-apk/Apna-Business-Manager.apk"
+          target: "${{ secrets.HOSTINGER_APP_DOWNLOADS_PATH || 'domains/apnasahiwal.com/public_html/public/downloads' }}"
+          strip_components: 1
 
   build-windows-exe:
-    name: Build Windows Desktop Installer (.exe)
+    name: Build Windows Installer (.exe)
     runs-on: windows-latest
     steps:
       - name: Checkout code
@@ -64,8 +81,40 @@ jobs:
           npm run build
           npx electron-builder --win --publish never
 
-      - name: Upload Windows EXE artifact
+      - name: Prepare named EXE file
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path upload-exe | Out-Null
+          $exe = Get-ChildItem -Path release -Filter "*.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw "No .exe installer found in release/" }
+          Copy-Item $exe.FullName "upload-exe/Apna-Business-Manager-Setup.exe" -Force
+
+      - name: Upload Windows EXE artifact (backup)
         uses: actions/upload-artifact@v4
         with:
           name: Apna-Business-Manager-Windows-EXE
-          path: release/*.exe
+          path: upload-exe/Apna-Business-Manager-Setup.exe
+
+  upload-windows-exe-hostinger:
+    name: Auto-Upload Windows EXE to Hostinger
+    needs: build-windows-exe
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built EXE artifact
+        if: ${{ secrets.HOSTINGER_HOST != '' && secrets.HOSTINGER_USER != '' && secrets.HOSTINGER_PASS != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: Apna-Business-Manager-Windows-EXE
+          path: upload-exe
+
+      - name: Auto-Upload EXE to Hostinger (public/downloads)
+        if: ${{ secrets.HOSTINGER_HOST != '' && secrets.HOSTINGER_USER != '' && secrets.HOSTINGER_PASS != '' }}
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.HOSTINGER_HOST }}
+          username: ${{ secrets.HOSTINGER_USER }}
+          password: ${{ secrets.HOSTINGER_PASS }}
+          port: ${{ secrets.HOSTINGER_PORT || 65002 }}
+          source: "upload-exe/Apna-Business-Manager-Setup.exe"
+          target: "${{ secrets.HOSTINGER_APP_DOWNLOADS_PATH || 'domains/apnasahiwal.com/public_html/public/downloads' }}"
+          strip_components: 1
