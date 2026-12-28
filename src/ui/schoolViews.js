@@ -9,7 +9,7 @@ import {
   getStudentImportBatchesOffline,
   bulkDeleteStudentsOffline,
   undoStudentImportBatchOffline,
-  removeDuplicateStudentsOffline,
+  findDuplicateStudentGroupsOffline,
 } from '../services/excelImport.js';
 import { esc, money, shortTime, showToast, shareOnWhatsApp } from './helpers.js';
 
@@ -176,7 +176,7 @@ export async function renderStudents(el, ws, rerender, state) {
                   .map(
                     (b) => `<div style="display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#f8fafc;border:1px solid var(--border);font-size:11px;">
                       <strong>📄 ${esc(b.file_name)}</strong>
-                      <span style="color:var(--muted);">(${b.imported} طلبہ)</span>
+                      <span style="color:var(--muted);">(${b.imported} طلبہ • ${b.created_at ? esc(new Date(b.created_at).toLocaleDateString()) : ''})</span>
                       <button type="button" class="btn btn-danger btn-sm undo-import-btn" data-batch="${esc(b.id)}" style="padding:3px 8px;font-size:11px;">↩️ Undo Import</button>
                     </div>`
                   )
@@ -375,14 +375,120 @@ export async function renderStudents(el, ws, rerender, state) {
   });
 
   el.querySelector('#stu-dedupe-btn')?.addEventListener('click', async () => {
-    if (!window.confirm('Find & remove duplicate students (same Name + Phone/Guardian)? Original records stay safe.')) return;
-    const res = await removeDuplicateStudentsOffline(ws.workspace_id);
-    if (res.deleted === 0) {
+    const groups = await findDuplicateStudentGroupsOffline(ws.workspace_id);
+    if (groups.length === 0) {
       showToast('No duplicate students found! / کوئی ڈبل طالب علم نہیں ملا');
-    } else {
-      showToast(`Removed ${res.deleted} duplicate student(s)! / ${res.deleted} ڈبل طلبہ صاف ہو گئے`);
-      rerender();
+      return;
     }
+
+    const selectedDup = new Set();
+    groups.forEach((g) => g.duplicates.forEach((d) => { if (!d.has_invoices) selectedDup.add(String(d.id)); }));
+
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(15,23,42,0.72);display:flex;align-items:center;justify-content:center;padding:16px;';
+    document.body.appendChild(overlay);
+
+    let searchVal = '';
+
+    function renderDupModal() {
+      const q = searchVal.trim().toLowerCase();
+      const visible = groups.filter((g) => {
+        if (!q) return true;
+        return [g.keep, ...g.duplicates].some((r) =>
+          `${r.name} ${r.roll_no} ${r.phone} ${r.class_name} ${r.guardian_name}`.toLowerCase().includes(q)
+        );
+      });
+
+      overlay.innerHTML = `
+        <div style="width:100%;max-width:680px;max-height:88vh;background:#ffffff;color:#0f172a;border-radius:16px;overflow:hidden;display:flex;flex-direction:column;box-shadow:0 24px 60px rgba(0,0,0,0.35);">
+          <div style="padding:14px 18px;background:#fffbeb;border-bottom:1px solid #fde68a;display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <div>
+              <div style="font-weight:800;font-size:14px;color:#78350f;">🧹 Review Duplicate Students / ڈبل طلبہ کی جانچ پڑتال</div>
+              <div style="font-size:11px;color:#92400e;">Uncheck any student you want to KEEP. Only checked rows will be deleted.</div>
+            </div>
+            <button type="button" id="dup-close" class="btn btn-outline btn-sm">✕ Close</button>
+          </div>
+          <div style="padding:10px 16px;border-bottom:1px solid #e2e8f0;background:#f8fafc;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+            <input type="text" id="dup-search" value="${esc(searchVal)}" placeholder="🔍 Filter by name, class, roll #, phone…" style="flex:1;min-width:200px;padding:7px 10px;border:1px solid #cbd5e1;border-radius:8px;font-size:12px;" />
+            <button type="button" id="dup-sel-all" class="btn btn-outline btn-sm">☑ Select All</button>
+            <button type="button" id="dup-sel-none" class="btn btn-outline btn-sm">☐ Unselect All</button>
+          </div>
+          <div style="padding:12px 16px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:10px;">
+            ${
+              visible.length === 0
+                ? `<div style="text-align:center;color:#64748b;padding:24px;font-size:12px;">No duplicates match your search.</div>`
+                : visible
+                    .map(
+                      (g) => `
+                  <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+                    <div style="padding:8px 12px;background:#f0fdf4;border-bottom:1px solid #bbf7d0;font-size:12px;color:#166534;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+                      <div>✅ <strong>KEEP:</strong> ${esc(g.keep.name)} ${g.keep.roll_no ? `#${esc(g.keep.roll_no)}` : ''} • ${esc(g.keep.class_name)} • ${esc(g.keep.phone || '—')}</div>
+                      <span style="font-size:10px;font-weight:800;background:#dcfce7;padding:2px 8px;border-radius:999px;">SAFE</span>
+                    </div>
+                    <div>
+                      ${g.duplicates
+                        .map(
+                          (d) => `
+                        <label style="padding:8px 12px;border-top:1px solid #f1f5f9;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;cursor:pointer;">
+                          <span style="display:flex;align-items:center;gap:8px;">
+                            <input type="checkbox" class="dup-chk" data-id="${d.id}" ${d.has_invoices ? 'disabled' : selectedDup.has(String(d.id)) ? 'checked' : ''} />
+                            <strong>${esc(d.name)}</strong> ${d.roll_no ? `<small>#${esc(d.roll_no)}</small>` : ''} • <small style="color:#64748b;">${esc(d.class_name)} • ${esc(d.phone || '—')}</small>
+                          </span>
+                          ${d.has_invoices ? `<span style="font-size:10px;font-weight:700;background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;">🔒 Protected</span>` : `<span style="font-size:10px;font-weight:700;background:#ffe4e6;color:#be123c;padding:2px 8px;border-radius:999px;">Duplicate</span>`}
+                        </label>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>`
+                    )
+                    .join('')
+            }
+          </div>
+          <div style="padding:12px 16px;border-top:1px solid #e2e8f0;background:#f8fafc;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <div style="font-size:12px;color:#475569;">Selected to Delete: <strong style="color:#dc2626;">${selectedDup.size}</strong></div>
+            <div style="display:flex;gap:8px;">
+              <button type="button" id="dup-cancel" class="btn btn-outline btn-sm">Cancel</button>
+              <button type="button" id="dup-confirm" class="btn btn-danger btn-sm" ${selectedDup.size === 0 ? 'disabled' : ''}>🗑️ Delete Selected (${selectedDup.size})</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      overlay.querySelector('#dup-close').onclick = () => overlay.remove();
+      overlay.querySelector('#dup-cancel').onclick = () => overlay.remove();
+      overlay.querySelector('#dup-search').oninput = (e) => {
+        searchVal = e.target.value;
+        const pos = e.target.selectionStart;
+        renderDupModal();
+        const inp = overlay.querySelector('#dup-search');
+        if (inp) { inp.focus(); inp.setSelectionRange(pos, pos); }
+      };
+      overlay.querySelector('#dup-sel-all').onclick = () => {
+        visible.forEach((g) => g.duplicates.forEach((d) => { if (!d.has_invoices) selectedDup.add(String(d.id)); }));
+        renderDupModal();
+      };
+      overlay.querySelector('#dup-sel-none').onclick = () => {
+        selectedDup.clear();
+        renderDupModal();
+      };
+      overlay.querySelectorAll('.dup-chk').forEach((chk) => {
+        chk.onchange = () => {
+          if (chk.checked) selectedDup.add(String(chk.dataset.id));
+          else selectedDup.delete(String(chk.dataset.id));
+          renderDupModal();
+        };
+      });
+      overlay.querySelector('#dup-confirm').onclick = async () => {
+        if (selectedDup.size === 0) return;
+        if (!window.confirm(`Permanently delete ${selectedDup.size} selected duplicate student(s)?`)) return;
+        const res = await bulkDeleteStudentsOffline(ws.workspace_id, Array.from(selectedDup));
+        overlay.remove();
+        showToast(`Removed ${res.deleted} selected duplicate student(s)!`);
+        rerender();
+      };
+    }
+
+    renderDupModal();
   });
 
   el.querySelectorAll('.undo-import-btn').forEach((btn) => {

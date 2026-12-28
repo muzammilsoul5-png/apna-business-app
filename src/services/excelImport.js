@@ -251,7 +251,7 @@ export async function importStudentsFromExcel(workspaceId, file) {
         created_at: nowIso,
       },
       ...prev,
-    ].slice(0, 10);
+    ].slice(0, 20);
     await LocalDB.setMeta(metaKey, next);
   }
 
@@ -351,12 +351,13 @@ export async function undoStudentImportBatchOffline(workspaceId, batchId) {
   return { deleted: res.deleted, protected: res.protected, classesRemoved };
 }
 
-export async function removeDuplicateStudentsOffline(workspaceId) {
-  const [students, invoices] = await Promise.all([
+export async function findDuplicateStudentGroupsOffline(workspaceId) {
+  const [students, classes, invoices] = await Promise.all([
     LocalDB.getAll('students', workspaceId),
+    LocalDB.getAll('classes', workspaceId),
     LocalDB.getAll('fee_invoices', workspaceId),
   ]);
-
+  const classMap = new Map(classes.map((c) => [String(c.id), c.name]));
   const invSet = new Set(
     invoices
       .filter((inv) => inv.status !== 'void')
@@ -374,11 +375,19 @@ export async function removeDuplicateStudentsOffline(workspaceId) {
     groups.get(key).push(s);
   }
 
-  const dupIds = [];
-  let dupGroups = 0;
-  for (const members of groups.values()) {
+  const fmt = (s) => ({
+    id: s.id,
+    name: s.name || '',
+    roll_no: s.roll_no || '',
+    guardian_name: s.guardian_name || '',
+    phone: s.phone || '',
+    class_name: classMap.get(String(s.class_id)) || '—',
+    has_invoices: invSet.has(String(s.id)),
+  });
+
+  const result = [];
+  for (const [key, members] of groups.entries()) {
     if (members.length <= 1) continue;
-    dupGroups++;
     members.sort((a, b) => {
       const aInv = invSet.has(String(a.id)) ? 1 : 0;
       const bInv = invSet.has(String(b.id)) ? 1 : 0;
@@ -388,14 +397,22 @@ export async function removeDuplicateStudentsOffline(workspaceId) {
       if (aCls !== bCls) return bCls - aCls;
       return Number(a.id) - Number(b.id);
     });
-    for (let i = 1; i < members.length; i++) {
-      dupIds.push(members[i].id);
-    }
+    result.push({
+      key,
+      keep: fmt(members[0]),
+      duplicates: members.slice(1).map(fmt),
+    });
   }
 
+  return result;
+}
+
+export async function removeDuplicateStudentsOffline(workspaceId) {
+  const groups = await findDuplicateStudentGroupsOffline(workspaceId);
+  const dupIds = groups.flatMap((g) => g.duplicates.map((d) => d.id));
   if (dupIds.length === 0) return { deleted: 0, protected: 0, groups: 0 };
   const res = await bulkDeleteStudentsOffline(workspaceId, dupIds);
-  return { ...res, groups: dupGroups };
+  return { ...res, groups: groups.length };
 }
 
 export async function importProductsFromExcel(workspaceId, file) {
