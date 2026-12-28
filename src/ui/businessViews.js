@@ -1,8 +1,10 @@
 import { LocalDB } from '../db/storage.js';
+import { Api } from '../services/api.js';
 import { BusinessStore } from '../services/business.js';
 import { SyncState } from '../services/sync.js';
 import { importProductsFromExcel } from '../services/excelImport.js';
-import { esc, money, shortTime, showToast } from './helpers.js';
+import { Hardware } from '../services/hardware.js';
+import { esc, money, shortTime, showToast, shareOnWhatsApp } from './helpers.js';
 
 export async function renderBusinessDashboard(el, ws, navigate) {
   const stats = await BusinessStore.getDashboardStats(ws.workspace_id);
@@ -79,7 +81,8 @@ export async function renderPos(el, ws, rerender, state) {
       <div class="card">
         <div class="card-head"><h3 class="card-title">Products / آئٹمز منتخب کریں</h3></div>
         <div class="toolbar">
-          <input id="pos-search" placeholder="Search name or barcode…" value="${esc(state.posSearch || '')}" style="flex:1;" />
+          <input id="pos-search" placeholder="Search name or scan barcode (Enter)…" value="${esc(state.posSearch || '')}" style="flex:1;" />
+          <button type="button" id="pos-scan-btn" class="btn btn-primary btn-sm" title="Scan Barcode with Camera or USB Gun">📷 Scan</button>
         </div>
         ${
           filtered.length === 0
@@ -145,25 +148,63 @@ export async function renderPos(el, ws, rerender, state) {
         <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:800;margin:10px 0 14px;">
           <span>Net Total:</span><span>${esc(money(total))}</span>
         </div>
-        <button type="button" id="save-sale-btn" class="btn btn-ok btn-block" ${state.cart.length === 0 ? 'disabled' : ''}>Save Bill Offline / بل محفوظ کریں</button>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" id="save-sale-btn" class="btn btn-ok" style="flex:1;" ${state.cart.length === 0 ? 'disabled' : ''}>Save Bill / بل محفوظ</button>
+          <button type="button" id="save-print-btn" class="btn btn-primary" style="flex:1;" ${state.cart.length === 0 ? 'disabled' : ''}>🖨️ Save &amp; Print</button>
+        </div>
       </div>
     </div>
   `;
 
-  el.querySelector('#pos-search').addEventListener('input', (e) => {
+  const addProductToCart = (prod) => {
+    if (!prod) return;
+    const existing = state.cart.find((c) => String(c.product.id) === String(prod.id));
+    if (existing) existing.qty = Number(existing.qty) + 1;
+    else state.cart.push({ product: prod, qty: 1, unit_price: Number(prod.sale_price || 0) });
+    state.posPaid = null;
+    rerender();
+  };
+
+  const handleBarcodeMatch = (code) => {
+    const clean = String(code || '').trim().toLowerCase();
+    if (!clean) return false;
+    const exact = products.find(
+      (p) =>
+        String(p.barcode || '').trim().toLowerCase() === clean ||
+        String(p.sku || '').trim().toLowerCase() === clean
+    );
+    if (exact) {
+      state.posSearch = '';
+      addProductToCart(exact);
+      showToast(`📷 Added: ${exact.name}`);
+      return true;
+    }
+    state.posSearch = code;
+    showToast(`No exact barcode match for "${code}"`);
+    rerender();
+    return false;
+  };
+
+  const posSearchEl = el.querySelector('#pos-search');
+  posSearchEl.addEventListener('input', (e) => {
     state.posSearch = e.target.value;
     rerender();
+  });
+  posSearchEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && posSearchEl.value.trim()) {
+      e.preventDefault();
+      handleBarcodeMatch(posSearchEl.value.trim());
+    }
+  });
+
+  el.querySelector('#pos-scan-btn')?.addEventListener('click', () => {
+    Hardware.openBarcodeScanner((code) => handleBarcodeMatch(code));
   });
 
   el.querySelectorAll('.add-cart').forEach((btn) => {
     btn.addEventListener('click', () => {
       const prod = products.find((p) => String(p.id) === btn.dataset.id);
-      if (!prod) return;
-      const existing = state.cart.find((c) => String(c.product.id) === String(prod.id));
-      if (existing) existing.qty = Number(existing.qty) + 1;
-      else state.cart.push({ product: prod, qty: 1, unit_price: Number(prod.sale_price || 0) });
-      state.posPaid = null;
-      rerender();
+      addProductToCart(prod);
     });
   });
 
@@ -204,10 +245,11 @@ export async function renderPos(el, ws, rerender, state) {
     state.posPaid = Number(e.target.value || 0);
   });
 
-  el.querySelector('#save-sale-btn').addEventListener('click', async () => {
+  const performCheckout = async (shouldPrint = false) => {
     const partyId = el.querySelector('#pos-party').value;
     const party = partyId ? customers.find((c) => String(c.id) === partyId) : null;
     const accEl = el.querySelector('#pos-acc');
+    const cartSnapshot = state.cart.map((it) => ({ ...it }));
     try {
       const sale = await BusinessStore.createSale(ws.workspace_id, {
         party,
@@ -220,11 +262,18 @@ export async function renderPos(el, ws, rerender, state) {
       state.posDiscount = 0;
       state.posPaid = null;
       showToast(`Bill ${sale.number} saved locally! / بل محفوظ ہو گیا`);
+      if (shouldPrint) {
+        const wsMeta = await LocalDB.getMeta(`workspace_${ws.workspace_id}`, {});
+        await Hardware.printThermalReceipt({ ws, wsMeta, sale, items: cartSnapshot });
+      }
       rerender();
     } catch (err) {
       showToast(err.message);
     }
-  });
+  };
+
+  el.querySelector('#save-sale-btn').addEventListener('click', () => performCheckout(false));
+  el.querySelector('#save-print-btn')?.addEventListener('click', () => performCheckout(true));
 }
 
 export async function renderStock(el, ws, rerender) {
@@ -264,15 +313,19 @@ export async function renderStock(el, ws, rerender) {
               <thead><tr><th>Product</th><th>Cost</th><th>Sale Price</th><th>Stock</th><th>Action</th></tr></thead>
               <tbody>
                 ${products
-                  .map(
-                    (p) => `<tr>
+                  .map((p) => {
+                    const isLow = Number(p.stock_qty) <= Number(p.low_stock_alert || 0);
+                    return `<tr>
                       <td><strong>${esc(p.name)}</strong>${p.barcode ? `<br/><small style="color:var(--muted);">${esc(p.barcode)}</small>` : ''}</td>
                       <td>${esc(money(p.cost_price))}</td>
                       <td><strong>${esc(money(p.sale_price))}</strong></td>
-                      <td><span class="pill ${Number(p.stock_qty) <= Number(p.low_stock_alert || 0) ? 'pill-err' : 'pill-ok'}">${p.stock_qty} ${esc(p.unit || 'pcs')}</span></td>
-                      <td><button type="button" class="btn btn-outline btn-sm adj-btn" data-id="${p.id}">Adjust Stock</button></td>
-                    </tr>`
-                  )
+                      <td><span class="pill ${isLow ? 'pill-err' : 'pill-ok'}">${p.stock_qty} ${esc(p.unit || 'pcs')}</span></td>
+                      <td>
+                        <button type="button" class="btn btn-outline btn-sm adj-btn" data-id="${p.id}">Adjust Stock</button>
+                        ${isLow ? `<button type="button" class="btn btn-wa btn-sm order-sup-btn" data-name="${esc(p.name)}" title="Order from Verified Sahiwal Suppliers">🛒 Sahiwal Suppliers</button>` : ''}
+                      </td>
+                    </tr>`;
+                  })
                   .join('')}
               </tbody>
             </table></div>`
@@ -308,6 +361,10 @@ export async function renderStock(el, ws, rerender) {
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  el.querySelectorAll('.order-sup-btn').forEach((btn) => {
+    btn.addEventListener('click', () => openSahiwalSuppliersModal(ws, btn.dataset.name || ''));
   });
 
   el.querySelectorAll('.adj-btn').forEach((btn) => {
@@ -375,6 +432,7 @@ export async function renderKhata(el, ws, rerender) {
                       <td>
                         <button type="button" class="btn btn-ok btn-sm kht-btn" data-id="${p.id}" data-dir="in">Receive / وصولی</button>
                         <button type="button" class="btn btn-outline btn-sm kht-btn" data-id="${p.id}" data-dir="out">Pay / ادائیگی</button>
+                        <button type="button" class="btn btn-wa btn-sm wa-kht-btn" data-id="${p.id}" title="Send Balance Reminder on WhatsApp">💬 WhatsApp</button>
                       </td>
                     </tr>`;
                   })
@@ -399,6 +457,22 @@ export async function renderKhata(el, ws, rerender) {
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  el.querySelectorAll('.wa-kht-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const party = parties.find((p) => String(p.id) === btn.dataset.id);
+      if (!party) return;
+      const bal = Number(party.balance || 0);
+      const statusLine =
+        bal > 0
+          ? `⚠️ *Bakiya / بقایا رقم: ${money(bal)}*\nبراہِ کرم اپنا بقایا کھاتہ جلد کلیئر فرمائیں۔ شکریہ!`
+          : bal < 0
+            ? `ℹ️ *Payable / آپ کے جمع: ${money(Math.abs(bal))}*`
+            : `✅ *آپ کا کھاتہ بالکل کلیئر (Rs. 0) ہے۔ شکریہ!*`;
+      const msg = [`*${ws.name}*`, `📒 Khata Reminder / کھاتہ تفصیل`, `👤 ${party.name}`, statusLine].join('\n');
+      shareOnWhatsApp(party.phone || '', msg);
+    });
   });
 
   el.querySelectorAll('.kht-btn').forEach((btn) => {
@@ -436,7 +510,7 @@ export async function renderSalesHistory(el, ws) {
         sales.length === 0
           ? `<div class="empty-state">No sales recorded yet.</div>`
           : `<div class="table-wrap"><table>
-              <thead><tr><th>Bill #</th><th>Date</th><th>Customer</th><th>Total</th><th>Paid</th><th>Due</th><th>Status</th></tr></thead>
+              <thead><tr><th>Bill #</th><th>Date</th><th>Customer</th><th>Total</th><th>Paid</th><th>Due</th><th>Status</th><th></th></tr></thead>
               <tbody>
                 ${sales
                   .slice(0, 100)
@@ -449,6 +523,10 @@ export async function renderSalesHistory(el, ws) {
                       <td>${esc(money(s.paid))}</td>
                       <td>${esc(money(s.due))}</td>
                       <td><span class="pill ${s.status === 'paid' ? 'pill-ok' : 'pill-off'}">${esc(s.status)}</span></td>
+                      <td>
+                        <button type="button" class="btn btn-outline btn-sm print-sale-btn" data-id="${esc(s.id || s.offline_ref)}">🖨️ Print</button>
+                        <button type="button" class="btn btn-wa btn-sm wa-sale-btn" data-id="${esc(s.id || s.offline_ref)}">💬 WhatsApp</button>
+                      </td>
                     </tr>`
                   )
                   .join('')}
@@ -457,4 +535,110 @@ export async function renderSalesHistory(el, ws) {
       }
     </div>
   `;
+
+  el.querySelectorAll('.print-sale-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const s = sales.find((item) => String(item.id || item.offline_ref) === btn.dataset.id);
+      if (!s) return;
+      const wsMeta = await LocalDB.getMeta(`workspace_${ws.workspace_id}`, {});
+      await Hardware.printThermalReceipt({ ws, wsMeta, sale: s, items: s.items || [] });
+    });
+  });
+
+  el.querySelectorAll('.wa-sale-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const s = sales.find((item) => String(item.id || item.offline_ref) === btn.dataset.id);
+      if (!s) return;
+      const msg = [
+        `*${ws.name}*`,
+        `🧾 Receipt / رسید: ${s.number || s.offline_ref || ''}`,
+        `📅 Date: ${s.date || ''}`,
+        `👤 Customer: ${s.customer_name || 'Walk-in'}`,
+        `💰 Total: ${money(s.total)} | Paid: ${money(s.paid)}${Number(s.due || 0) > 0 ? ` | Due: ${money(s.due)}` : ''}`,
+        `شکریہ! Thank you for shopping with us.`,
+      ].join('\n');
+      shareOnWhatsApp(s.customer_phone || '', msg);
+    });
+  });
+}
+
+/**
+ * Phase 5: Sahiwal Wholesale / Supplier Connect Modal
+ * Fetches verified local suppliers from apnasahiwal.com when stock runs low.
+ */
+async function openSahiwalSuppliersModal(ws, itemName = '') {
+  const overlay = document.createElement('div');
+  overlay.style.cssText =
+    'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.82);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+  overlay.innerHTML = `
+    <div style="width:100%;max-width:520px;max-height:85vh;overflow-y:auto;background:var(--surface,#fff);color:var(--text,#0f172a);border-radius:16px;padding:18px;border:1px solid var(--border,#e2e8f0);box-shadow:0 20px 50px rgba(0,0,0,0.4);">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <strong style="font-size:15px;">🛒 Sahiwal Verified Suppliers — ${esc(itemName || 'Wholesale')}</strong>
+        <button type="button" id="sup-close" class="btn btn-outline btn-sm">✕</button>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:12px;">
+        <input id="sup-q" value="${esc(itemName)}" placeholder="Search supplier or item (e.g. sugar, flour, wholesale)…" style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid var(--border);" />
+        <button type="button" id="sup-search-btn" class="btn btn-primary btn-sm">Search</button>
+      </div>
+      <div id="sup-list" style="font-size:13px;color:var(--muted);">Loading verified Sahiwal suppliers…</div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelector('#sup-close').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+  const listEl = overlay.querySelector('#sup-list');
+  const qInput = overlay.querySelector('#sup-q');
+
+  const loadSuppliers = async (term) => {
+    listEl.innerHTML = `<div style="padding:16px;text-align:center;">Searching apnasahiwal.com directory…</div>`;
+    try {
+      const res = await Api.getLocalSuppliers(term, 8);
+      const rows = Array.isArray(res?.suppliers) ? res.suppliers : [];
+      if (!rows.length) {
+        listEl.innerHTML = `<div style="padding:16px;text-align:center;">No matching suppliers found online. Try another keyword.</div>`;
+        return;
+      }
+      listEl.innerHTML = rows
+        .map(
+          (s) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;border:1px solid var(--border);border-radius:12px;margin-bottom:8px;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:800;color:var(--text);">
+              ${esc(s.name)} ${s.is_verified ? '<span style="color:#16a34a;font-size:11px;">✓ Verified</span>' : ''}
+            </div>
+            <div style="font-size:11px;color:var(--muted);">${esc(s.category)} • ${esc(s.area)}</div>
+            ${s.phone ? `<div style="font-size:11px;font-family:monospace;color:var(--muted);">${esc(s.phone)}</div>` : ''}
+          </div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            ${s.whatsapp ? `<button type="button" class="btn btn-wa btn-sm sup-wa-btn" data-phone="${esc(s.whatsapp)}" data-name="${esc(s.name)}">💬 Order</button>` : ''}
+            <a href="${esc(s.live_url)}" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm" style="text-decoration:none;">View ↗</a>
+          </div>
+        </div>`
+        )
+        .join('');
+
+      listEl.querySelectorAll('.sup-wa-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          const item = qInput.value.trim() || itemName || 'stock';
+          const msg = `Assalam-o-Alaikum *${b.dataset.name}*!\nMujhe *${item}* ka wholesale rate aur stock chahiye.\n— *${ws.name}* (via Apna Sahiwal Business App)`;
+          shareOnWhatsApp(b.dataset.phone, msg);
+        });
+      });
+    } catch {
+      listEl.innerHTML = `<div class="alert alert-err">Internet connection required to search Sahiwal Suppliers.</div>`;
+    }
+  };
+
+  overlay.querySelector('#sup-search-btn').addEventListener('click', () => loadSuppliers(qInput.value.trim()));
+  qInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      loadSuppliers(qInput.value.trim());
+    }
+  });
+  loadSuppliers(itemName);
 }

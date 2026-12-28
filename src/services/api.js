@@ -68,6 +68,28 @@ export const Api = {
     });
   },
 
+  getInAppAds(token, { template = 'all', platform = 'web', workspaceId = 0 } = {}) {
+    const q = new URLSearchParams({
+      template: template || 'all',
+      platform: platform || 'web',
+      workspace_id: String(workspaceId || 0),
+    }).toString();
+    return request(`/api/v1/bm/ads?${q}`, { token, timeoutMs: 8000 });
+  },
+
+  trackInAppAd(adId, event = 'view') {
+    return request(`/api/v1/bm/ads/${adId}/track`, {
+      method: 'POST',
+      body: { event },
+      timeoutMs: 5000,
+    });
+  },
+
+  getLocalSuppliers(query = '', limit = 8) {
+    const q = new URLSearchParams({ q: String(query || ''), limit: String(limit) }).toString();
+    return request(`/api/v1/bm/suppliers?${q}`, { timeoutMs: 8000 });
+  },
+
   login(email, password, deviceName) {
     return request('/api/v1/auth/login', {
       method: 'POST',

@@ -2,6 +2,8 @@ import { LocalDB } from '../db/storage.js';
 import { Auth } from '../services/auth.js';
 import { Biometric } from '../services/biometric.js';
 import { AppUpdater } from '../services/updater.js';
+import { Preferences } from '../services/preferences.js';
+import { Hardware } from '../services/hardware.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
 import { SyncEngine } from '../services/sync.js';
 import { todayStr } from '../services/school.js';
@@ -181,19 +183,50 @@ export async function renderReportsView(el, ws) {
 }
 
 export async function renderSettingsView(el, ws, rerender, onLogout) {
-  const [wsMeta, hasPin, bioEnabled, bioAvailable, serverUrl] = await Promise.all([
+  const [wsMeta, hasPin, bioEnabled, bioAvailable, serverUrl, paperWidth] = await Promise.all([
     LocalDB.getMeta(`workspace_${ws.workspace_id}`, {}),
     Auth.hasOfflinePin(),
     Auth.isBiometricEnabled(),
     Biometric.isAvailable(),
     getServerUrl(),
+    Hardware.getPaperWidth(),
   ]);
   const dbPath =
     typeof window !== 'undefined' && window.apnaNativeDb?.getDbFilePath
       ? await window.apnaNativeDb.getDbFilePath()
       : 'Browser IndexedDB (Local Device)';
 
+  const currentTheme = Preferences.getTheme();
+  const currentLang = Preferences.getLang();
+
   el.innerHTML = `
+    <div class="card">
+      <div class="card-head"><h3 class="card-title">Appearance &amp; Language / تھیم اور زبان</h3></div>
+      <div class="form-grid">
+        <div class="field">
+          <label>App Language / ایپ کی زبان</label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="lang-en-btn" class="btn ${currentLang === 'en' ? 'btn-primary' : 'btn-outline'} btn-sm">English (LTR)</button>
+            <button type="button" id="lang-ur-btn" class="btn ${currentLang === 'ur' ? 'btn-primary' : 'btn-outline'} btn-sm">اردو (RTL)</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Color Theme / کلر تھیم</label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="theme-light-btn" class="btn ${currentTheme === 'light' ? 'btn-primary' : 'btn-outline'} btn-sm">☀️ Light Mode</button>
+            <button type="button" id="theme-dark-btn" class="btn ${currentTheme === 'dark' ? 'btn-primary' : 'btn-outline'} btn-sm">🌙 Dark Mode</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Thermal Printer Paper / تھرمل پرنٹر پیپر</label>
+          <div style="display:flex;gap:8px;">
+            <button type="button" id="paper-58-btn" class="btn ${paperWidth === '58mm' ? 'btn-primary' : 'btn-outline'} btn-sm">🖨️ 58mm (Mini)</button>
+            <button type="button" id="paper-80-btn" class="btn ${paperWidth === '80mm' ? 'btn-primary' : 'btn-outline'} btn-sm">🖨️ 80mm (Standard)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="card">
       <div class="card-head"><h3 class="card-title">School / Business Profile Settings / سیٹنگز</h3></div>
       <form id="ws-settings-form">
@@ -253,6 +286,37 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
       </div>
     </div>
   `;
+
+  el.querySelector('#lang-en-btn')?.addEventListener('click', async () => {
+    await Preferences.setLang('en');
+    showToast('Language set to English');
+    rerender();
+  });
+  el.querySelector('#lang-ur-btn')?.addEventListener('click', async () => {
+    await Preferences.setLang('ur');
+    showToast('زبان اردو سیٹ کر دی گئی ہے');
+    rerender();
+  });
+  el.querySelector('#theme-light-btn')?.addEventListener('click', async () => {
+    await Preferences.setTheme('light');
+    showToast('Light Mode enabled');
+    rerender();
+  });
+  el.querySelector('#theme-dark-btn')?.addEventListener('click', async () => {
+    await Preferences.setTheme('dark');
+    showToast('Dark Mode enabled / ڈارک موڈ آن ہو گیا');
+    rerender();
+  });
+  el.querySelector('#paper-58-btn')?.addEventListener('click', async () => {
+    await Hardware.setPaperWidth('58mm');
+    showToast('Thermal paper set to 58mm');
+    rerender();
+  });
+  el.querySelector('#paper-80-btn')?.addEventListener('click', async () => {
+    await Hardware.setPaperWidth('80mm');
+    showToast('Thermal paper set to 80mm');
+    rerender();
+  });
 
   el.querySelector('#ws-settings-form').addEventListener('submit', async (e) => {
     e.preventDefault();

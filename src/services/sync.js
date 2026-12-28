@@ -44,9 +44,60 @@ function attKey(studentIdOrRef, date) {
   return `${studentIdOrRef}::${date}`;
 }
 
+async function recordConflict(workspaceId, conflict) {
+  try {
+    const key = `sync_conflicts_${workspaceId}`;
+    const existing = await LocalDB.getMeta(key, []);
+    const list = Array.isArray(existing) ? existing : [];
+    list.unshift({
+      ...conflict,
+      detected_at: new Date().toISOString(),
+    });
+    await LocalDB.setMeta(key, list.slice(0, 30));
+  } catch {
+    // ignore
+  }
+}
+
+async function mergeSafeRows(table, workspaceId, incomingRows, pendingIds) {
+  if (!Array.isArray(incomingRows) || incomingRows.length === 0) return;
+  const toSave = [];
+  for (const row of incomingRows) {
+    const rid = String(row.id ?? '');
+    if (pendingIds.has(`${table}:${rid}`)) {
+      await recordConflict(workspaceId, {
+        table,
+        record_id: rid,
+        label: row.name || row.number || `#${rid}`,
+        resolution: 'Preserved local unsynced edit until push completes',
+      });
+      continue;
+    }
+    toSave.push({ ...row, workspace_id: workspaceId });
+  }
+  if (toSave.length > 0) {
+    await LocalDB.putMany(table, toSave);
+  }
+}
+
 async function storeSnapshotRows(workspaceId, payload, replace = false) {
   if (replace) {
     await LocalDB.clearWorkspace(workspaceId);
+  }
+
+  // Phase 4: Build set of locally pending record IDs so multi-device pull never clobbers unsynced local edits
+  const pendingIds = new Set();
+  if (!replace) {
+    const queue = await LocalDB.getAll('sync_queue', workspaceId);
+    for (const q of queue) {
+      if (q.status !== 'pending') continue;
+      const d = q.data || {};
+      if (d.student_id) pendingIds.add(`students:${d.student_id}`);
+      if (d.class_id) pendingIds.add(`classes:${d.class_id}`);
+      if (d.product_id) pendingIds.add(`products:${d.product_id}`);
+      if (d.party_id) pendingIds.add(`parties:${d.party_id}`);
+      if (d.invoice_id) pendingIds.add(`fee_invoices:${d.invoice_id}`);
+    }
   }
 
   if (payload.workspace) {
@@ -65,24 +116,9 @@ async function storeSnapshotRows(workspaceId, payload, replace = false) {
       payload.accounts.map((a) => ({ ...a, workspace_id: workspaceId }))
     );
   }
-  if (Array.isArray(payload.classes)) {
-    await LocalDB.putMany(
-      'classes',
-      payload.classes.map((c) => ({ ...c, workspace_id: workspaceId }))
-    );
-  }
-  if (Array.isArray(payload.students)) {
-    await LocalDB.putMany(
-      'students',
-      payload.students.map((s) => ({ ...s, workspace_id: workspaceId }))
-    );
-  }
-  if (Array.isArray(payload.fee_invoices)) {
-    await LocalDB.putMany(
-      'fee_invoices',
-      payload.fee_invoices.map((i) => ({ ...i, workspace_id: workspaceId }))
-    );
-  }
+  await mergeSafeRows('classes', workspaceId, payload.classes, pendingIds);
+  await mergeSafeRows('students', workspaceId, payload.students, pendingIds);
+  await mergeSafeRows('fee_invoices', workspaceId, payload.fee_invoices, pendingIds);
   if (Array.isArray(payload.attendance)) {
     await LocalDB.putMany(
       'attendance',
@@ -93,15 +129,9 @@ async function storeSnapshotRows(workspaceId, payload, replace = false) {
       }))
     );
   }
-  if (Array.isArray(payload.products)) {
-    await LocalDB.putMany('products', payload.products.map((p) => ({ ...p, workspace_id: workspaceId })));
-  }
-  if (Array.isArray(payload.parties)) {
-    await LocalDB.putMany('parties', payload.parties.map((p) => ({ ...p, workspace_id: workspaceId })));
-  }
-  if (Array.isArray(payload.sales)) {
-    await LocalDB.putMany('sales', payload.sales.map((s) => ({ ...s, workspace_id: workspaceId })));
-  }
+  await mergeSafeRows('products', workspaceId, payload.products, pendingIds);
+  await mergeSafeRows('parties', workspaceId, payload.parties, pendingIds);
+  await mergeSafeRows('sales', workspaceId, payload.sales, pendingIds);
 
   // Prune server-deleted rows during pull
   if (payload.existing_ids) {
@@ -228,16 +258,18 @@ export const SyncEngine = {
   async sendDevicePing(event = 'ping') {
     try {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      const [deviceId, session, active] = await Promise.all([
+      const [deviceId, session, active, fcmToken] = await Promise.all([
         Auth.getDeviceId(),
         Auth.getSession(),
         Auth.getActiveWorkspace(),
+        LocalDB.getMeta('fcm_token', null),
       ]);
       await Api.devicePing(session?.token || null, {
         device_id: deviceId,
         platform: detectPlatform(),
         device_name: `ApnaApp-${detectPlatform()}`,
         app_version: APP_VERSION,
+        fcm_token: fcmToken || undefined,
         workspace_id: active && !active.is_demo ? active.workspace_id : null,
         template: active?.template || null,
         event,
@@ -376,6 +408,16 @@ export const SyncEngine = {
       }
 
       await this.refreshCounts(workspaceId);
+
+      // Phase 4: Automatic Daily Cloud Backup for Paid Plans
+      if (active.cloud_backup_enabled) {
+        const lastBk = await LocalDB.getMeta(`last_backup_${workspaceId}`, null);
+        const ageMs = lastBk ? Date.now() - new Date(lastBk).getTime() : Infinity;
+        if (ageMs > 24 * 60 * 60 * 1000) {
+          this.uploadOnlineBackup('Auto Daily Cloud Backup').catch(() => {});
+        }
+      }
+
       return { ok: true, pushed, rejected };
     } catch (e) {
       SyncState.lastError = e.message;
@@ -453,6 +495,42 @@ export const SyncEngine = {
     const res = await Api.uploadBackup(session.token, active.business_id, fd);
     await LocalDB.setMeta(`last_backup_${active.workspace_id}`, new Date().toISOString());
     return res;
+  },
+
+  async retryRejected(workspaceId) {
+    const queue = await LocalDB.getAll('sync_queue', workspaceId);
+    let count = 0;
+    for (const q of queue) {
+      if (q.status === 'rejected') {
+        await LocalDB.put('sync_queue', { ...q, status: 'pending', message: 'Retrying…' });
+        count++;
+      }
+    }
+    await this.refreshCounts(workspaceId);
+    if (count > 0) {
+      await this.syncNow();
+    }
+    return count;
+  },
+
+  async discardQueueItem(workspaceId, clientTxId) {
+    await LocalDB.remove('sync_queue', clientTxId);
+    await this.refreshCounts(workspaceId);
+  },
+
+  async getConflicts(workspaceId) {
+    const list = await LocalDB.getMeta(`sync_conflicts_${workspaceId}`, []);
+    return Array.isArray(list) ? list : [];
+  },
+
+  async clearConflicts(workspaceId) {
+    await LocalDB.setMeta(`sync_conflicts_${workspaceId}`, []);
+  },
+
+  async restoreFromCloud() {
+    const active = await Auth.getActiveWorkspace();
+    if (!active) throw new Error('No active workspace.');
+    return this.bootstrap(active.business_id, active.workspace_id, active.template);
   },
 
   startAutoSync(intervalMs = 30000) {

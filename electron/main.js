@@ -29,6 +29,10 @@ function createWindow() {
   }
 
   win.webContents.setWindowOpenHandler(({ url }) => {
+    // Allow blank print windows (Thermal Receipts & Fee Challans) natively inside Electron
+    if (!url || url === 'about:blank') {
+      return { action: 'allow' };
+    }
     shell.openExternal(url);
     return { action: 'deny' };
   });

@@ -1,6 +1,6 @@
 {
   "name": "apna-sahiwal-app",
-  "version": "1.2.0",
+  "version": "2.0.0",
   "author": "Apna Sahiwal",
   "private": true,
   "type": "module",
@@ -60,6 +60,7 @@
   "dependencies": {
     "@capacitor/android": "^9.2.1",
     "@capacitor/core": "^9.2.1",
+    "@capacitor/push-notifications": "^9.0.3",
     "sql.js": "^1.17.0",
     "xlsx": "^0.18.5"
   }

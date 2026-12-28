@@ -4,7 +4,7 @@ import { SyncEngine, SyncState } from '../services/sync.js';
 import { Auth } from '../services/auth.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
 import { importStudentsFromExcel, downloadStudentExcelTemplate } from '../services/excelImport.js';
-import { esc, money, shortTime, showToast } from './helpers.js';
+import { esc, money, shortTime, showToast, shareOnWhatsApp } from './helpers.js';
 
 export async function renderDashboard(el, ws, navigate) {
   const stats = await SchoolStore.getDashboardStats(ws.workspace_id);
@@ -498,6 +498,7 @@ export async function renderFees(el, ws, rerender, state) {
                             : ''
                         }
                         <button type="button" class="btn btn-outline btn-sm print-fee-btn" data-id="${inv.id}">Print</button>
+                        <button type="button" class="btn btn-wa btn-sm wa-fee-btn" data-id="${inv.id}" title="Send Challan / Reminder on WhatsApp">💬 WhatsApp</button>
                       </td>
                     </tr>`;
                   })
@@ -540,6 +541,27 @@ export async function renderFees(el, ws, rerender, state) {
     });
   });
 
+  el.querySelectorAll('.wa-fee-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const inv = invoices.find((i) => String(i.id) === btn.dataset.id);
+      if (!inv) return;
+      const stu = stuMap.get(String(inv.student_id));
+      const phone = stu?.guardian_phone || stu?.phone || '';
+      const due = Number(inv.due || 0);
+      const msg = [
+        `*${ws.name}*`,
+        `📄 Fee Challan / فیس چالان: ${inv.number || ''}`,
+        `🎓 Student / طالب علم: ${stu?.name || '#' + inv.student_id}`,
+        `📅 Month / مہینہ: ${inv.billing_month || ''}`,
+        `💰 Total Fee: ${money(inv.amount)} | Paid: ${money(inv.paid)}`,
+        due > 0
+          ? `⚠️ *Balance Due / بقایا فیس: ${money(due)}*\nبراہِ کرم مقررہ تاریخ تک فیس جمع کروا دیں۔ شکریہ!`
+          : `✅ *Status: PAID / فیس وصول ہو گئی ہے۔ شکریہ!*`,
+      ].join('\n');
+      shareOnWhatsApp(phone, msg);
+    });
+  });
+
   el.querySelectorAll('.print-fee-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const inv = invoices.find((i) => String(i.id) === btn.dataset.id);
@@ -572,14 +594,17 @@ export async function renderFees(el, ws, rerender, state) {
 }
 
 export async function renderSync(el, ws, rerender, onLogout) {
-  const [queue, hasPin, serverUrl, lastBackup] = await Promise.all([
+  const [queue, hasPin, serverUrl, lastBackup, conflicts] = await Promise.all([
     LocalDB.getAll('sync_queue', ws.workspace_id),
     Auth.hasOfflinePin(),
     getServerUrl(),
     LocalDB.getMeta(`last_backup_${ws.workspace_id}`, null),
+    SyncEngine.getConflicts(ws.workspace_id),
   ]);
 
   queue.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const rejectedCount = queue.filter((q) => q.status === 'rejected').length;
+  const isPaidCloud = !!ws.cloud_backup_enabled;
 
   el.innerHTML = `
     <div class="card">
@@ -591,16 +616,51 @@ export async function renderSync(el, ws, rerender, onLogout) {
       </div>
       <p style="font-size:13px;color:var(--muted);margin-top:0;">
         Storage: <strong>${esc(LocalDB.driver().toUpperCase())}</strong> &bull;
+        Plan: <strong>${esc(ws.plan_label || (ws.is_demo ? 'DEMO' : 'FREE'))}</strong> &bull;
         Last Sync: <strong>${esc(shortTime(SyncState.lastSyncedAt))}</strong> &bull;
         Last Cloud Backup: <strong>${esc(shortTime(lastBackup))}</strong>
       </p>
+      <div style="padding:10px 12px;border-radius:10px;margin-bottom:12px;font-size:12px;background:${isPaidCloud ? 'var(--ok-soft)' : 'var(--warn-soft)'};color:var(--text);">
+        ${
+          isPaidCloud
+            ? `☁️ <strong>Automatic Daily Cloud Backup is ACTIVE</strong> — آپ کا ڈیٹا روزانہ خودکار کلاؤڈ پر محفوظ ہوتا ہے۔`
+            : `💾 <strong>Local Disk Backup: Unlimited</strong> &nbsp;|&nbsp; ☁️ <strong>Cloud Backup:</strong> 1 Free Snapshot (Upgrade to Pro for Auto Daily Cloud Backups)`
+        }
+      </div>
       ${SyncState.lastError ? `<div class="alert alert-err">${esc(SyncState.lastError)}</div>` : ''}
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
         <button type="button" id="sync-now-btn" class="btn btn-primary" ${ws.is_demo ? 'disabled' : ''}>Sync Now / ابھی سنک کریں</button>
         <button type="button" id="dl-backup-btn" class="btn btn-outline">Save Backup to Disk / ہارڈ ڈسک بیک اپ</button>
-        <button type="button" id="up-backup-btn" class="btn btn-outline" ${ws.is_demo ? 'disabled' : ''}>Upload Backup Online / آن لائن بیک اپ</button>
+        <button type="button" id="up-backup-btn" class="btn btn-outline" ${ws.is_demo ? 'disabled' : ''}>☁️ Upload Cloud Backup</button>
+        <button type="button" id="restore-cloud-btn" class="btn btn-outline" ${ws.is_demo ? 'disabled' : ''}>🔄 Restore from Cloud</button>
       </div>
     </div>
+
+    ${
+      conflicts.length > 0
+        ? `<div class="card" style="border-left:4px solid var(--warn);">
+            <div class="card-head">
+              <h3 class="card-title">⚠️ Multi-Device Sync Conflicts Resolved (${conflicts.length})</h3>
+              <button type="button" id="clear-conflicts-btn" class="btn btn-outline btn-sm">Clear Log</button>
+            </div>
+            <div class="table-wrap"><table>
+              <thead><tr><th>Table</th><th>Record</th><th>Resolution</th><th>Time</th></tr></thead>
+              <tbody>
+                ${conflicts
+                  .map(
+                    (c) => `<tr>
+                      <td><strong>${esc(c.table)}</strong></td>
+                      <td>${esc(c.label || c.record_id)}</td>
+                      <td><small>${esc(c.resolution)}</small></td>
+                      <td><small>${esc(shortTime(c.detected_at))}</small></td>
+                    </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table></div>
+          </div>`
+        : ''
+    }
 
     <div class="card">
       <div class="card-head"><h3 class="card-title">Offline PIN &amp; Server Settings</h3></div>
@@ -627,12 +687,15 @@ export async function renderSync(el, ws, rerender, onLogout) {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3 class="card-title">Offline Sync Queue (${queue.length})</h3></div>
+      <div class="card-head">
+        <h3 class="card-title">Offline Sync Queue (${queue.length})</h3>
+        ${rejectedCount > 0 ? `<button type="button" id="retry-rejected-btn" class="btn btn-primary btn-sm">🔄 Retry Failed (${rejectedCount})</button>` : ''}
+      </div>
       ${
         queue.length === 0
           ? `<div class="empty-state">Queue is empty. All local changes are synced.</div>`
           : `<div class="table-wrap"><table>
-              <thead><tr><th>Action</th><th>Status</th><th>Created</th><th>Details</th></tr></thead>
+              <thead><tr><th>Action</th><th>Status</th><th>Created</th><th>Details</th><th></th></tr></thead>
               <tbody>
                 ${queue
                   .slice(0, 60)
@@ -643,6 +706,7 @@ export async function renderSync(el, ws, rerender, onLogout) {
                       <td><span class="pill ${cls}">${esc(q.status)}</span></td>
                       <td>${esc(shortTime(q.created_at))}</td>
                       <td><small>${esc(q.message || (q.entity_id ? `Server #${q.entity_id}` : 'Waiting for server…'))}</small></td>
+                      <td>${q.status === 'rejected' ? `<button type="button" class="btn btn-danger btn-sm discard-q-btn" data-tx="${esc(q.client_tx_id)}">✕</button>` : ''}</td>
                     </tr>`;
                   })
                   .join('')}
@@ -675,6 +739,37 @@ export async function renderSync(el, ws, rerender, onLogout) {
     } catch (err) {
       showToast(err.message);
     }
+  });
+
+  el.querySelector('#restore-cloud-btn')?.addEventListener('click', async () => {
+    if (!window.confirm('Restore latest data from Apna Sahiwal Cloud? Unsynced local edits will be replaced.')) return;
+    try {
+      showToast('Restoring latest cloud snapshot…');
+      await SyncEngine.restoreFromCloud();
+      showToast('Cloud data restored successfully! / کلاؤڈ ڈیٹا بحال ہو گیا');
+      rerender();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  el.querySelector('#retry-rejected-btn')?.addEventListener('click', async () => {
+    const n = await SyncEngine.retryRejected(ws.workspace_id);
+    showToast(`Retried ${n} failed item(s).`);
+    rerender();
+  });
+
+  el.querySelectorAll('.discard-q-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await SyncEngine.discardQueueItem(ws.workspace_id, btn.dataset.tx);
+      showToast('Removed failed item from queue.');
+      rerender();
+    });
+  });
+
+  el.querySelector('#clear-conflicts-btn')?.addEventListener('click', async () => {
+    await SyncEngine.clearConflicts(ws.workspace_id);
+    rerender();
   });
 
   el.querySelector('#save-pin-btn').addEventListener('click', async () => {

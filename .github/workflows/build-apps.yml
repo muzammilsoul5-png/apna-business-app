@@ -32,6 +32,17 @@ jobs:
           npm run build
           npx cap sync android
 
+      - name: Inject Firebase google-services.json (if secret configured)
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Firebase google-services.json injected!"
+          else
+            echo "FIREBASE_GOOGLE_SERVICES_JSON secret not set — building without FCM."
+          fi
+
       - name: Build Android APK
         working-directory: android
         run: |

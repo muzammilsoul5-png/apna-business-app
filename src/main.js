@@ -3,6 +3,10 @@ import { Auth } from './services/auth.js';
 import { Biometric } from './services/biometric.js';
 import { SyncEngine, onSyncChange, SyncState } from './services/sync.js';
 import { AppUpdater } from './services/updater.js';
+import { PushService } from './services/push.js';
+import { InAppAds } from './services/ads.js';
+import { Preferences } from './services/preferences.js';
+import { VoiceEntry } from './services/voiceEntry.js';
 import { renderLoginView, renderPinLock } from './ui/loginView.js';
 import {
   renderDashboard,
@@ -36,53 +40,53 @@ const root = document.getElementById('app');
 
 function getNavItems(template) {
   const shared = [
-    { id: 'expenses', label: 'Cashbook & Expenses', short: 'Cash' },
-    { id: 'reports', label: 'Reports', short: 'Reports' },
-    { id: 'sync', label: 'Sync & Backup', short: 'Sync' },
-    { id: 'settings', label: 'Settings', short: 'Settings' },
+    { id: 'expenses', label: Preferences.t('expenses'), short: Preferences.t('short_expenses') },
+    { id: 'reports', label: Preferences.t('reports'), short: Preferences.t('short_reports') },
+    { id: 'sync', label: Preferences.t('sync'), short: Preferences.t('short_sync') },
+    { id: 'settings', label: Preferences.t('settings'), short: Preferences.t('short_settings') },
   ];
 
   if (template === 'education') {
     return [
-      { id: 'dashboard', label: 'Dashboard', short: 'Home' },
-      { id: 'classes', label: 'Classes', short: 'Classes' },
-      { id: 'students', label: 'Students & Excel', short: 'Students' },
-      { id: 'attendance', label: 'Attendance', short: 'Attend' },
-      { id: 'fees', label: 'Fees & Challans', short: 'Fees' },
+      { id: 'dashboard', label: Preferences.t('dashboard'), short: Preferences.t('short_dashboard') },
+      { id: 'classes', label: Preferences.t('classes'), short: Preferences.t('short_classes') },
+      { id: 'students', label: Preferences.t('students'), short: Preferences.t('short_students') },
+      { id: 'attendance', label: Preferences.t('attendance'), short: Preferences.t('short_attendance') },
+      { id: 'fees', label: Preferences.t('fees'), short: Preferences.t('short_fees') },
       ...shared,
     ];
   }
   if (template === 'healthcare') {
     return [
-      { id: 'healthcare', label: 'OPD Tokens & Patients', short: 'OPD' },
+      { id: 'healthcare', label: Preferences.t('healthcare'), short: Preferences.t('short_healthcare') },
       ...shared,
     ];
   }
   if (template === 'services') {
     return [
-      { id: 'services', label: 'Job Cards & Repairs', short: 'Jobs' },
-      { id: 'khata', label: 'Khata / Customers', short: 'Khata' },
+      { id: 'services', label: Preferences.t('services'), short: Preferences.t('short_services') },
+      { id: 'khata', label: Preferences.t('khata'), short: Preferences.t('short_khata') },
       ...shared,
     ];
   }
   if (template === 'food') {
     return [
-      { id: 'food', label: 'Menu & KOT Orders', short: 'KOT' },
+      { id: 'food', label: Preferences.t('food'), short: Preferences.t('short_food') },
       ...shared,
     ];
   }
   if (template === 'hospitality') {
     return [
-      { id: 'hospitality', label: 'Rooms & Bookings', short: 'Rooms' },
+      { id: 'hospitality', label: Preferences.t('hospitality'), short: Preferences.t('short_hospitality') },
       ...shared,
     ];
   }
   return [
-    { id: 'dashboard', label: 'Dashboard', short: 'Home' },
-    { id: 'pos', label: 'POS Billing', short: 'POS' },
-    { id: 'stock', label: 'Stock & Excel', short: 'Stock' },
-    { id: 'khata', label: 'Khata / Parties', short: 'Khata' },
-    { id: 'sales', label: 'Sales History', short: 'Sales' },
+    { id: 'dashboard', label: Preferences.t('dashboard'), short: Preferences.t('short_dashboard') },
+    { id: 'pos', label: Preferences.t('pos'), short: Preferences.t('short_pos') },
+    { id: 'stock', label: Preferences.t('stock'), short: Preferences.t('short_stock') },
+    { id: 'khata', label: Preferences.t('khata'), short: Preferences.t('short_khata') },
+    { id: 'sales', label: Preferences.t('sales'), short: Preferences.t('short_sales') },
     ...shared,
   ];
 }
@@ -164,12 +168,15 @@ async function renderAppShell() {
         <header class="topbar">
           <div class="topbar-title">${esc(navItems.find((n) => n.id === appState.tab)?.label || 'Apna Manager')}</div>
           <div class="topbar-right">
+            <button type="button" id="top-voice-btn" class="btn btn-primary btn-sm" title="AI Urdu Voice Entry / بول کر انٹری کریں">🎤</button>
+            <button type="button" id="top-lang-btn" class="btn btn-outline btn-sm" title="Switch Urdu / English">${Preferences.getLang() === 'ur' ? 'EN' : 'اردو'}</button>
+            <button type="button" id="top-theme-btn" class="btn btn-outline btn-sm" title="Toggle Dark / Light Mode">${Preferences.getTheme() === 'dark' ? '☀️' : '🌙'}</button>
             <button type="button" id="top-update-pill" class="btn btn-sm" style="display:none;background:#0f766e;color:#ffffff;border:none;font-weight:700;">⬆️ Update</button>
             <span id="live-sync-pill" class="pill pill-off"><span class="dot"></span> Checking…</span>
             ${
               !ws.is_demo
-                ? `<button type="button" id="top-sync-btn" class="btn btn-outline btn-sm">Sync</button>`
-                : `<span class="pill pill-info">Demo Mode</span>`
+                ? `<button type="button" id="top-sync-btn" class="btn btn-outline btn-sm">${esc(Preferences.t('sync_btn'))}</button>`
+                : `<span class="pill pill-info">${esc(Preferences.t('demo_mode'))}</span>`
             }
           </div>
         </header>
@@ -201,6 +208,20 @@ async function renderAppShell() {
       appState.tab = btn.dataset.tab;
       renderAppShell();
     });
+  });
+
+  root.querySelector('#top-voice-btn')?.addEventListener('click', () => {
+    VoiceEntry.openModal(ws, () => renderAppShell());
+  });
+
+  root.querySelector('#top-lang-btn')?.addEventListener('click', async () => {
+    await Preferences.toggleLang();
+    renderAppShell();
+  });
+
+  root.querySelector('#top-theme-btn')?.addEventListener('click', async () => {
+    await Preferences.toggleTheme();
+    renderAppShell();
   });
 
   root.querySelector('#top-sync-btn')?.addEventListener('click', async () => {
@@ -241,11 +262,17 @@ async function renderAppShell() {
     else if (appState.tab === 'khata') await renderKhata(body, ws, rerender);
     else if (appState.tab === 'sales') await renderSalesHistory(body, ws);
   }
+
+  // Phase 1: Non-intrusive Sponsored Banner on Dashboard & Reports tabs (cached offline)
+  if (['dashboard', 'reports'].includes(appState.tab)) {
+    InAppAds.mountBanner(body, ws);
+  }
 }
 
 async function boot() {
   try {
     await LocalDB.init();
+    await Preferences.init();
     onSyncChange(() => updateStatusPill());
     SyncEngine.sendDevicePing('open');
     AppUpdater.onUpdateAvailable((info) => {
@@ -258,6 +285,8 @@ async function boot() {
     });
     setTimeout(() => {
       AppUpdater.check({ manual: false });
+      PushService.init();
+      InAppAds.loadFromCache().then(() => InAppAds.refresh());
     }, 2000);
 
     const session = await Auth.getSession();
