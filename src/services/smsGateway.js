@@ -3,26 +3,35 @@ import { LocalDB } from '../db/storage.js';
 import { Api } from './api.js';
 import { Auth } from './auth.js';
 
-const ApnaSms = registerPlugin('ApnaSms');
-const ENABLED_KEY = 'office_sms_gateway_enabled';
-const INTERVAL_KEY = 'office_sms_gateway_interval_sec';
+const ApnaSmsGateway = registerPlugin('ApnaSmsGateway');
 
 let pollTimer = null;
 let busy = false;
+const listeners = new Set();
 
 export const SmsGatewayState = {
   enabled: false,
+  running: false,
   intervalSec: 15,
+  lastStatus: 'Idle',
   sentToday: 0,
   dailyCap: 350,
   pendingCount: 0,
-  lastPhone: null,
-  lastStatus: 'Idle',
+  lastSentTo: null,
+  lastSentAt: null,
   lastError: null,
 };
 
+function emit() {
+  for (const fn of listeners) {
+    try {
+      fn({ ...SmsGatewayState });
+    } catch {}
+  }
+}
+
 export const SmsGateway = {
-  isNativeAndroid() {
+  isSupported() {
     try {
       return Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
     } catch {
@@ -30,112 +39,191 @@ export const SmsGateway = {
     }
   },
 
-  async init() {
-    try {
-      const [en, sec] = await Promise.all([
-        LocalDB.getMeta(ENABLED_KEY, false),
-        LocalDB.getMeta(INTERVAL_KEY, 15),
-      ]);
-      SmsGatewayState.enabled = !!en;
-      SmsGatewayState.intervalSec = Math.max(10, Math.min(60, Number(sec || 15)));
-      if (SmsGatewayState.enabled) {
-        this.startPolling();
-      }
-    } catch {
-      // ignore
-    }
+  onChange(fn) {
+    listeners.add(fn);
+    fn({ ...SmsGatewayState });
+    return () => listeners.delete(fn);
   },
 
-  async setEnabled(enabled) {
+  async isEnabled() {
+    const [enabled, interval] = await Promise.all([
+      LocalDB.getMeta('sms_gateway_enabled', false),
+      LocalDB.getMeta('sms_gateway_interval', 15),
+    ]);
     SmsGatewayState.enabled = !!enabled;
-    await LocalDB.setMeta(ENABLED_KEY, SmsGatewayState.enabled);
-    if (SmsGatewayState.enabled) {
-      SmsGatewayState.lastStatus = 'Running (polling every ' + SmsGatewayState.intervalSec + 's)';
-      SmsGatewayState.lastError = null;
-      this.startPolling();
-    } else {
-      this.stopPolling();
-      SmsGatewayState.lastStatus = 'Stopped';
-    }
+    SmsGatewayState.intervalSec = Math.max(12, Number(interval) || 15);
     return SmsGatewayState.enabled;
   },
 
   async setIntervalSec(sec) {
-    const clean = Math.max(10, Math.min(60, Number(sec || 15)));
+    const clean = Math.max(12, Math.min(60, Number(sec) || 15));
     SmsGatewayState.intervalSec = clean;
-    await LocalDB.setMeta(INTERVAL_KEY, clean);
+    await LocalDB.setMeta('sms_gateway_interval', clean);
     if (SmsGatewayState.enabled) {
-      this.startPolling();
+      await this.start();
     }
-    return clean;
+    emit();
   },
 
-  startPolling() {
-    this.stopPolling();
-    pollTimer = setInterval(() => {
-      this.pollOnce().catch(() => {});
-    }, SmsGatewayState.intervalSec * 1000);
+  async setEnabled(enabled) {
+    SmsGatewayState.enabled = !!enabled;
+    await LocalDB.setMeta('sms_gateway_enabled', !!enabled);
+    if (enabled) {
+      await this.start();
+    } else {
+      this.stop();
+    }
   },
 
-  stopPolling() {
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
+  async hasPermission() {
+    if (!this.isSupported()) return false;
+    try {
+      const res = await ApnaSmsGateway.checkSmsPermission();
+      return !!res?.granted;
+    } catch {
+      return false;
     }
+  },
+
+  async requestPermission() {
+    if (!this.isSupported()) return false;
+    try {
+      const res = await ApnaSmsGateway.requestSmsPermission();
+      return !!res?.granted;
+    } catch {
+      return false;
+    }
+  },
+
+  async sendTestSms(phone, message) {
+    if (!this.isSupported()) {
+      throw new Error('SIM SMS Gateway only works on Android phones.');
+    }
+    const granted = (await this.hasPermission()) || (await this.requestPermission());
+    if (!granted) {
+      throw new Error('Please allow SMS permission on your Android phone first.');
+    }
+    return ApnaSmsGateway.sendSms({ phone: String(phone).trim(), message: String(message).trim() });
   },
 
   async pollOnce() {
-    if (busy) return { skipped: true };
-    const session = await Auth.getSession();
-    const active = await Auth.getActiveWorkspace();
+    if (busy) return { busy: true };
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      SmsGatewayState.lastStatus = 'Offline';
+      emit();
+      return { error: 'Offline' };
+    }
+
+    const [session, active, deviceId] = await Promise.all([
+      Auth.getSession(),
+      Auth.getActiveWorkspace(),
+      Auth.getDeviceId(),
+    ]);
     if (!session?.token || !active || active.is_demo) {
-      return { skipped: true };
+      SmsGatewayState.lastStatus = 'Login required';
+      emit();
+      return { error: 'Login required' };
     }
 
     busy = true;
     try {
-      const deviceId = await Auth.getDeviceId();
       const res = await Api.smsGatewayPull(session.token, active.business_id, deviceId);
-      SmsGatewayState.sentToday = Number(res?.sent_today || 0);
-      SmsGatewayState.dailyCap = Number(res?.daily_cap || 350);
-      SmsGatewayState.pendingCount = Number(res?.pending_count || 0);
+      SmsGatewayState.dailyCap = Number(res.daily_cap ?? 350);
+      SmsGatewayState.sentToday = Number(res.sent_today ?? 0);
+      SmsGatewayState.pendingCount = Number(res.pending_count ?? 0);
       SmsGatewayState.lastError = null;
 
-      const sms = res?.sms;
-      if (!sms) {
-        SmsGatewayState.lastStatus = 'Queue Empty (Waiting…)';
-        return { ok: true, empty: true };
+      const sms = res.sms;
+      if (!sms || !sms.id || !sms.phone || !sms.message) {
+        SmsGatewayState.lastStatus = 'Queue empty (Up to date)';
+        emit();
+        return { empty: true, pending: SmsGatewayState.pendingCount };
       }
 
-      SmsGatewayState.lastPhone = sms.phone;
-      try {
-        if (this.isNativeAndroid() && typeof ApnaSms?.sendSms === 'function') {
-          await ApnaSms.sendSms({ phone: sms.phone, message: sms.message });
-          await Api.smsGatewayReportStatus(session.token, active.business_id, sms.id, 'sent');
-          SmsGatewayState.sentToday++;
-          SmsGatewayState.lastStatus = `✅ Sent to ${sms.phone}`;
-          return { ok: true, sent: true, sms };
-        }
+      if (!this.isSupported()) {
+        SmsGatewayState.lastError = 'Run on Android Mobile App to send via SIM.';
+        SmsGatewayState.lastStatus = 'Android required';
+        await Api.smsGatewayStatus(session.token, active.business_id, sms.id, 'pending', 'Pulled on non-Android').catch(() => {});
+        emit();
+        return { error: SmsGatewayState.lastError };
+      }
 
-        // Non-native fallback (PC / browser preview): open sms: link and mark sent when confirmed
-        const smsHref = `sms:${encodeURIComponent(sms.phone)}?body=${encodeURIComponent(sms.message)}`;
-        window.open(smsHref, '_blank');
-        await Api.smsGatewayReportStatus(session.token, active.business_id, sms.id, 'sent');
-        SmsGatewayState.sentToday++;
-        SmsGatewayState.lastStatus = `📲 Handed to SMS app (${sms.phone})`;
-        return { ok: true, sent: true, sms };
+      const granted = (await this.hasPermission()) || (await this.requestPermission());
+      if (!granted) {
+        SmsGatewayState.lastError = 'SMS permission denied on phone.';
+        SmsGatewayState.lastStatus = 'Permission denied';
+        await Api.smsGatewayStatus(session.token, active.business_id, sms.id, 'pending', 'Permission denied').catch(() => {});
+        emit();
+        return { error: SmsGatewayState.lastError };
+      }
+
+      try {
+        await ApnaSmsGateway.sendSms({ phone: sms.phone, message: sms.message });
+        await Api.smsGatewayStatus(session.token, active.business_id, sms.id, 'sent');
+        SmsGatewayState.sentToday += 1;
+        SmsGatewayState.pendingCount = Math.max(0, SmsGatewayState.pendingCount - 1);
+        SmsGatewayState.lastSentTo = sms.recipient_name ? `${sms.recipient_name} (${sms.phone})` : sms.phone;
+        SmsGatewayState.lastSentAt = new Date().toLocaleTimeString();
+        SmsGatewayState.lastStatus = `Sent to ${sms.phone} at ${SmsGatewayState.lastSentAt}`;
+        emit();
+        return { sent: true, sms };
       } catch (sendErr) {
-        const msg = sendErr?.message || 'SIM send failed';
-        await Api.smsGatewayReportStatus(session.token, active.business_id, sms.id, 'failed', msg).catch(() => {});
-        SmsGatewayState.lastError = msg;
-        SmsGatewayState.lastStatus = `❌ Failed (${sms.phone})`;
-        return { ok: false, error: msg };
+        const errMsg = String(sendErr?.message || 'SIM send failed').slice(0, 240);
+        SmsGatewayState.lastError = errMsg;
+        SmsGatewayState.lastStatus = 'Send failed';
+        await Api.smsGatewayStatus(session.token, active.business_id, sms.id, 'failed', errMsg).catch(() => {});
+        emit();
+        return { error: errMsg };
       }
     } catch (err) {
-      SmsGatewayState.lastError = err?.message || 'Poll failed';
-      return { ok: false, error: SmsGatewayState.lastError };
+      SmsGatewayState.lastError = err?.message || 'Gateway poll error';
+      SmsGatewayState.lastStatus = 'Error';
+      emit();
+      return { error: SmsGatewayState.lastError };
     } finally {
       busy = false;
     }
+  },
+
+  async start() {
+    if (!this.isSupported()) {
+      SmsGatewayState.running = false;
+      SmsGatewayState.lastStatus = 'Android phone required';
+      emit();
+      return false;
+    }
+    const granted = (await this.hasPermission()) || (await this.requestPermission());
+    if (!granted) {
+      SmsGatewayState.enabled = false;
+      SmsGatewayState.running = false;
+      SmsGatewayState.lastError = 'SMS permission denied. Allow SMS permission in Android Settings.';
+      SmsGatewayState.lastStatus = 'Permission denied';
+      emit();
+      return false;
+    }
+
+    if (pollTimer) clearInterval(pollTimer);
+    SmsGatewayState.enabled = true;
+    SmsGatewayState.running = true;
+    SmsGatewayState.lastError = null;
+    SmsGatewayState.lastStatus = `Listening (every ${SmsGatewayState.intervalSec}s)`;
+    emit();
+
+    this.pollOnce().catch(() => {});
+    pollTimer = setInterval(() => {
+      this.pollOnce().catch(() => {});
+    }, Math.max(12, SmsGatewayState.intervalSec) * 1000);
+    return true;
+  },
+
+  stop() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    SmsGatewayState.enabled = false;
+    SmsGatewayState.running = false;
+    SmsGatewayState.lastStatus = 'Stopped';
+    emit();
   },
 };

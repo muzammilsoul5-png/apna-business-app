@@ -297,6 +297,9 @@ async function boot() {
     if (session && active) {
       if (!active.is_demo) {
         SyncEngine.startAutoSync(30000);
+        SmsGateway.isEnabled().then((on) => {
+          if (on) SmsGateway.start();
+        });
       }
       const [hasPin, bioEnabled, bioAvailable] = await Promise.all([
         Auth.hasOfflinePin(),

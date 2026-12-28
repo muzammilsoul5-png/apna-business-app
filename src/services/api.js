@@ -189,4 +189,21 @@ export const Api = {
   listBackups(token, businessId) {
     return request(`/api/v1/bm/${businessId}/backups`, { token });
   },
+
+  smsGatewayPull(token, businessId, deviceId) {
+    const d = encodeURIComponent(deviceId || 'office-phone');
+    return request(`/api/v1/bm/${businessId}/sms-gateway/pull?device_id=${d}`, {
+      token,
+      timeoutMs: 12000,
+    });
+  },
+
+  smsGatewayStatus(token, businessId, smsId, status, error = null) {
+    return request(`/api/v1/bm/${businessId}/sms-gateway/${smsId}/status`, {
+      method: 'POST',
+      token,
+      body: { status, error },
+      timeoutMs: 12000,
+    });
+  },
 };

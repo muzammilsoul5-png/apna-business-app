@@ -317,6 +317,14 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
         Pending: <strong>${SmsGatewayState.pendingCount}</strong>
         ${SmsGatewayState.lastError ? `<div style="color:var(--danger);margin-top:4px;">⚠️ ${esc(SmsGatewayState.lastError)}</div>` : ''}
       </div>
+      ${
+        SmsGateway.isSupported()
+          ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;">
+              <input id="direct-test-sms-phone" placeholder="Test Phone e.g. 03001234567" style="flex:1;min-width:170px;" />
+              <button type="button" id="direct-test-sms-btn" class="btn btn-outline btn-sm">🧪 Send 1 Test SIM SMS</button>
+            </div>`
+          : ''
+      }
     </div>
   `;
 
@@ -370,6 +378,17 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
     else if (res?.sent) showToast(`✅ SMS dispatched to ${res.sms.phone}`);
     else if (res?.error) showToast(`⚠️ ${res.error}`);
     rerender();
+  });
+
+  el.querySelector('#direct-test-sms-btn')?.addEventListener('click', async () => {
+    const phone = el.querySelector('#direct-test-sms-phone')?.value?.trim();
+    if (!phone) return showToast('Enter a phone number first.');
+    try {
+      await SmsGateway.sendTestSms(phone, `Assalam-o-Alaikum! Test SMS from ${ws.name} via Apna Business Office SIM Gateway.`);
+      showToast(`✅ Test SIM SMS sent to ${phone}!`);
+    } catch (err) {
+      showToast(`⚠️ ${err.message}`);
+    }
   });
 
   el.querySelector('#ws-settings-form').addEventListener('submit', async (e) => {

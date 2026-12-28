@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(BiometricAuthPlugin.class);
         registerPlugin(OtaUpdaterPlugin.class);
+        registerPlugin(SmsGatewayPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }
