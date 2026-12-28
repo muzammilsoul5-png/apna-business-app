@@ -4,6 +4,7 @@ import { Biometric } from '../services/biometric.js';
 import { AppUpdater } from '../services/updater.js';
 import { Preferences } from '../services/preferences.js';
 import { Hardware } from '../services/hardware.js';
+import { SmsGateway, SmsGatewayState } from '../services/smsGateway.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
 import { SyncEngine } from '../services/sync.js';
 import { todayStr } from '../services/school.js';
@@ -285,6 +286,38 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
         <button type="button" id="set-switch-btn" class="btn btn-danger btn-sm">Switch Workspace / Sign Out</button>
       </div>
     </div>
+
+    <div class="card" style="border-left:4px solid var(--primary);">
+      <div class="card-head">
+        <h3 class="card-title">📱 Office Android SIM SMS Gateway (آفس سم آٹو SMS)</h3>
+        <span class="pill ${SmsGatewayState.enabled ? 'pill-ok' : 'pill-off'}">
+          ${SmsGatewayState.enabled ? 'ACTIVE' : 'OFF'}
+        </span>
+      </div>
+      <p style="font-size:12px;color:var(--muted);margin:0 0 10px;">
+        اس موبائل کی سم (مفت ماہانہ SMS پیکج) سے سرور کے بقایا فیس/کھاتہ SMS خودکار بھیجیں (12–30 سیکنڈ محفوظ وقفہ، روزانہ حد 350 SMS)۔
+      </p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px;">
+        <button type="button" id="toggle-smsgw-btn" class="btn ${SmsGatewayState.enabled ? 'btn-danger' : 'btn-ok'} btn-sm" ${ws.is_demo ? 'disabled' : ''}>
+          ${SmsGatewayState.enabled ? '⏹ Stop Office SMS Gateway' : '▶ Enable Office SMS Gateway'}
+        </button>
+        <select id="smsgw-interval" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);">
+          <option value="12" ${SmsGatewayState.intervalSec === 12 ? 'selected' : ''}>Every 12 sec (Safe)</option>
+          <option value="15" ${SmsGatewayState.intervalSec === 15 ? 'selected' : ''}>Every 15 sec (Recommended)</option>
+          <option value="20" ${SmsGatewayState.intervalSec === 20 ? 'selected' : ''}>Every 20 sec (Extra Safe)</option>
+          <option value="30" ${SmsGatewayState.intervalSec === 30 ? 'selected' : ''}>Every 30 sec (Slow)</option>
+        </select>
+        <button type="button" id="test-smsgw-btn" class="btn btn-outline btn-sm" ${ws.is_demo ? 'disabled' : ''}>
+          ⚡ Pull &amp; Send 1 Now
+        </button>
+      </div>
+      <div style="font-size:12px;color:var(--muted);">
+        Status: <strong>${esc(SmsGatewayState.lastStatus)}</strong> &bull;
+        Sent Today: <strong>${SmsGatewayState.sentToday} / ${SmsGatewayState.dailyCap}</strong> &bull;
+        Pending: <strong>${SmsGatewayState.pendingCount}</strong>
+        ${SmsGatewayState.lastError ? `<div style="color:var(--danger);margin-top:4px;">⚠️ ${esc(SmsGatewayState.lastError)}</div>` : ''}
+      </div>
+    </div>
   `;
 
   el.querySelector('#lang-en-btn')?.addEventListener('click', async () => {
@@ -315,6 +348,27 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
   el.querySelector('#paper-80-btn')?.addEventListener('click', async () => {
     await Hardware.setPaperWidth('80mm');
     showToast('Thermal paper set to 80mm');
+    rerender();
+  });
+
+  el.querySelector('#toggle-smsgw-btn')?.addEventListener('click', async () => {
+    const next = !SmsGatewayState.enabled;
+    await SmsGateway.setEnabled(next);
+    showToast(next ? '📱 Office SMS Gateway started!' : 'Office SMS Gateway stopped.');
+    rerender();
+  });
+
+  el.querySelector('#smsgw-interval')?.addEventListener('change', async (e) => {
+    await SmsGateway.setIntervalSec(Number(e.target.value));
+    showToast(`SMS interval set to ${e.target.value}s`);
+  });
+
+  el.querySelector('#test-smsgw-btn')?.addEventListener('click', async () => {
+    showToast('Checking SMS queue on server…');
+    const res = await SmsGateway.pollOnce();
+    if (res?.empty) showToast('No pending SMS in queue right now.');
+    else if (res?.sent) showToast(`✅ SMS dispatched to ${res.sms.phone}`);
+    else if (res?.error) showToast(`⚠️ ${res.error}`);
     rerender();
   });
 

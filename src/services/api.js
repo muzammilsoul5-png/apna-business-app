@@ -90,6 +90,20 @@ export const Api = {
     return request(`/api/v1/bm/suppliers?${q}`, { timeoutMs: 8000 });
   },
 
+  smsGatewayPull(token, businessId, deviceId) {
+    const q = encodeURIComponent(deviceId || 'office-phone');
+    return request(`/api/v1/bm/${businessId}/sms-gateway/pull?device_id=${q}`, { token, timeoutMs: 8000 });
+  },
+
+  smsGatewayReportStatus(token, businessId, smsId, status, error = null) {
+    return request(`/api/v1/bm/${businessId}/sms-gateway/${smsId}/status`, {
+      method: 'POST',
+      token,
+      body: { status, error },
+      timeoutMs: 8000,
+    });
+  },
+
   login(email, password, deviceName) {
     return request('/api/v1/auth/login', {
       method: 'POST',

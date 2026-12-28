@@ -7,6 +7,7 @@ import { PushService } from './services/push.js';
 import { InAppAds } from './services/ads.js';
 import { Preferences } from './services/preferences.js';
 import { VoiceEntry } from './services/voiceEntry.js';
+import { SmsGateway } from './services/smsGateway.js';
 import { renderLoginView, renderPinLock } from './ui/loginView.js';
 import {
   renderDashboard,
@@ -286,6 +287,7 @@ async function boot() {
     setTimeout(() => {
       AppUpdater.check({ manual: false });
       PushService.init();
+      SmsGateway.init();
       InAppAds.loadFromCache().then(() => InAppAds.refresh());
     }, 2000);
 
