@@ -3,7 +3,14 @@ import { SchoolStore, todayStr, currentMonthStr } from '../services/school.js';
 import { SyncEngine, SyncState } from '../services/sync.js';
 import { Auth } from '../services/auth.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
-import { importStudentsFromExcel, downloadStudentExcelTemplate } from '../services/excelImport.js';
+import {
+  importStudentsFromExcel,
+  downloadStudentExcelTemplate,
+  getStudentImportBatchesOffline,
+  bulkDeleteStudentsOffline,
+  undoStudentImportBatchOffline,
+  removeDuplicateStudentsOffline,
+} from '../services/excelImport.js';
 import { esc, money, shortTime, showToast, shareOnWhatsApp } from './helpers.js';
 
 export async function renderDashboard(el, ws, navigate) {
@@ -136,13 +143,15 @@ export async function renderClasses(el, ws, rerender) {
 }
 
 export async function renderStudents(el, ws, rerender, state) {
-  const [classes, students] = await Promise.all([
+  const [classes, students, importBatches] = await Promise.all([
     LocalDB.getAll('classes', ws.workspace_id),
     LocalDB.getAll('students', ws.workspace_id),
+    getStudentImportBatchesOffline(ws.workspace_id),
   ]);
   const classMap = new Map(classes.map((c) => [String(c.id), c]));
   students.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   const filterCls = state.stuClass || '';
+  const selectedIds = new Set();
 
   const editing = state.editingStudentId
     ? students.find((s) => String(s.id) === String(state.editingStudentId))
@@ -158,6 +167,24 @@ export async function renderStudents(el, ws, rerender, state) {
         <input type="file" id="stu-excel-file" accept=".xlsx,.xls,.csv" style="flex:1;" />
         <button type="button" id="stu-excel-btn" class="btn btn-primary btn-sm">Import All Students / امپورٹ کریں</button>
       </div>
+      ${
+        importBatches.length > 0
+          ? `<div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--border);">
+              <div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:6px;">↩️ Recent Excel Imports (1-Click Undo / غلط فائل ہٹائیں):</div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                ${importBatches
+                  .map(
+                    (b) => `<div style="display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:#f8fafc;border:1px solid var(--border);font-size:11px;">
+                      <strong>📄 ${esc(b.file_name)}</strong>
+                      <span style="color:var(--muted);">(${b.imported} طلبہ)</span>
+                      <button type="button" class="btn btn-danger btn-sm undo-import-btn" data-batch="${esc(b.id)}" style="padding:3px 8px;font-size:11px;">↩️ Undo Import</button>
+                    </div>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
     </div>
 
     <div class="card">
@@ -200,7 +227,10 @@ export async function renderStudents(el, ws, rerender, state) {
     </div>
 
     <div class="card">
-      <div class="card-head"><h3 class="card-title" id="stu-count">Students (${students.length})</h3></div>
+      <div class="card-head">
+        <h3 class="card-title" id="stu-count">Students (${students.length})</h3>
+        <button type="button" id="stu-dedupe-btn" class="btn btn-outline btn-sm" style="color:#b45309;border-color:#fde68a;background:#fffbeb;">🧹 Remove Duplicates / ڈبل صاف کریں</button>
+      </div>
       <div class="toolbar">
         <input id="stu-search" placeholder="Search name, roll #, family #, phone…" value="${esc(state.stuSearch || '')}" style="min-width:240px;flex:1;max-width:360px;" />
         <select id="stu-filter-cls">
@@ -208,12 +238,34 @@ export async function renderStudents(el, ws, rerender, state) {
           ${classes.map((c) => `<option value="${c.id}" ${filterCls === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
         </select>
       </div>
+      <div id="stu-bulk-bar" style="display:none;margin-bottom:10px;padding:10px 12px;border-radius:10px;background:#fff1f2;border:1px solid #fecdd3;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div style="font-size:12px;font-weight:700;color:#9f1239;">
+          <span id="stu-sel-count">0 Selected</span>
+          <button type="button" id="stu-sel-all-matched" class="btn btn-outline btn-sm" style="margin-left:8px;font-size:11px;">Select All Matching</button>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="stu-sel-clear" class="btn btn-outline btn-sm">Cancel</button>
+          <button type="button" id="stu-bulk-del-btn" class="btn btn-danger btn-sm">🗑️ Delete Selected</button>
+        </div>
+      </div>
       <div id="stu-list-wrap"></div>
     </div>
   `;
 
   const listWrap = el.querySelector('#stu-list-wrap');
   const countEl = el.querySelector('#stu-count');
+  const bulkBar = el.querySelector('#stu-bulk-bar');
+  const selCountEl = el.querySelector('#stu-sel-count');
+  let lastMatched = [];
+
+  function syncBulkBar() {
+    if (selectedIds.size > 0) {
+      bulkBar.style.display = 'flex';
+      selCountEl.textContent = `☑ ${selectedIds.size} Selected / منتخب`;
+    } else {
+      bulkBar.style.display = 'none';
+    }
+  }
 
   function updateStudentTable() {
     const q = (state.stuSearch || '').trim().toLowerCase();
@@ -240,6 +292,7 @@ export async function renderStudents(el, ws, rerender, state) {
       });
     }
 
+    lastMatched = matched;
     const showing = matched.slice(0, 100);
     countEl.textContent =
       matched.length > showing.length
@@ -248,11 +301,14 @@ export async function renderStudents(el, ws, rerender, state) {
 
     if (showing.length === 0) {
       listWrap.innerHTML = `<div class="empty-state">No students found.</div>`;
+      syncBulkBar();
       return;
     }
 
+    const allShowingSelected = showing.length > 0 && showing.every((s) => selectedIds.has(String(s.id)));
+
     listWrap.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>Student</th><th>Class</th><th>Phone</th><th>Fee / Balance</th><th>Child Access (PIN)</th><th></th></tr></thead>
+      <thead><tr><th style="width:32px;"><input type="checkbox" id="stu-check-all" ${allShowingSelected ? 'checked' : ''} /></th><th>Student</th><th>Class</th><th>Phone</th><th>Fee / Balance</th><th>Child Access (PIN)</th><th></th></tr></thead>
       <tbody>
         ${showing
           .map((s) => {
@@ -262,6 +318,7 @@ export async function renderStudents(el, ws, rerender, state) {
             const waPhone = phone.startsWith('0') ? `92${phone.slice(1)}` : phone;
             const waText = encodeURIComponent(`Assalam-o-Alaikum! Parent Portal Access for ${s.name} (${ws.name}):\nRoll/Family: ${s.family_code || s.roll_no || s.id}\nPortal PIN: ${pin}\nLink: https://apnasahiwal.com/download-app`);
             return `<tr>
+              <td><input type="checkbox" class="stu-row-chk" data-id="${s.id}" ${selectedIds.has(String(s.id)) ? 'checked' : ''} /></td>
               <td><strong>${esc(s.name)}</strong>${s.roll_no ? ` <small style="color:var(--muted);">#${esc(s.roll_no)}</small>` : ''}${s.family_code ? ` <span class="pill pill-info" style="padding:2px 6px;font-size:10px;">Fam: ${esc(s.family_code)}</span>` : ''}${s.guardian_name ? `<br/><small style="color:var(--muted);">${esc(s.guardian_name)}</small>` : ''}</td>
               <td>${esc(cls?.name || '—')}</td>
               <td>${esc(s.phone || '—')}</td>
@@ -276,9 +333,66 @@ export async function renderStudents(el, ws, rerender, state) {
           .join('')}
       </tbody>
     </table></div>`;
+    syncBulkBar();
   }
 
   updateStudentTable();
+
+  listWrap.addEventListener('change', (e) => {
+    if (e.target.id === 'stu-check-all') {
+      const checked = e.target.checked;
+      lastMatched.slice(0, 100).forEach((s) => {
+        if (checked) selectedIds.add(String(s.id));
+        else selectedIds.delete(String(s.id));
+      });
+      updateStudentTable();
+      return;
+    }
+    const rowChk = e.target.closest('.stu-row-chk');
+    if (rowChk) {
+      if (rowChk.checked) selectedIds.add(String(rowChk.dataset.id));
+      else selectedIds.delete(String(rowChk.dataset.id));
+      syncBulkBar();
+    }
+  });
+
+  el.querySelector('#stu-sel-all-matched')?.addEventListener('click', () => {
+    lastMatched.forEach((s) => selectedIds.add(String(s.id)));
+    updateStudentTable();
+  });
+
+  el.querySelector('#stu-sel-clear')?.addEventListener('click', () => {
+    selectedIds.clear();
+    updateStudentTable();
+  });
+
+  el.querySelector('#stu-bulk-del-btn')?.addEventListener('click', async () => {
+    if (selectedIds.size === 0) return;
+    if (!window.confirm(`Delete ${selectedIds.size} selected student(s)? Students with fee invoices are kept safe.`)) return;
+    const res = await bulkDeleteStudentsOffline(ws.workspace_id, Array.from(selectedIds));
+    showToast(`Deleted ${res.deleted} student(s)${res.protected ? ` (${res.protected} protected)` : ''}.`);
+    rerender();
+  });
+
+  el.querySelector('#stu-dedupe-btn')?.addEventListener('click', async () => {
+    if (!window.confirm('Find & remove duplicate students (same Name + Phone/Guardian)? Original records stay safe.')) return;
+    const res = await removeDuplicateStudentsOffline(ws.workspace_id);
+    if (res.deleted === 0) {
+      showToast('No duplicate students found! / کوئی ڈبل طالب علم نہیں ملا');
+    } else {
+      showToast(`Removed ${res.deleted} duplicate student(s)! / ${res.deleted} ڈبل طلبہ صاف ہو گئے`);
+      rerender();
+    }
+  });
+
+  el.querySelectorAll('.undo-import-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      if (!window.confirm('Undo this entire Excel import? All students from this file (without paid invoices) will be removed.')) return;
+      const res = await undoStudentImportBatchOffline(ws.workspace_id, btn.dataset.batch);
+      showToast(`Undo complete: removed ${res.deleted} student(s)${res.classesRemoved ? ` & ${res.classesRemoved} empty class(es)` : ''}.`);
+      rerender();
+    });
+  });
 
   listWrap.addEventListener('click', (e) => {
     const btn = e.target.closest('.edit-stu');

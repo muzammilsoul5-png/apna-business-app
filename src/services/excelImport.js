@@ -95,6 +95,8 @@ export async function importStudentsFromExcel(workspaceId, file) {
   let skippedSheets = 0;
   const nowIso = new Date().toISOString();
   const today = todayStr();
+  const batchId = `imp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const fileName = String(file?.name || 'Excel Import').slice(0, 120);
 
   for (let sIdx = 0; sIdx < wb.SheetNames.length; sIdx++) {
     if (hiddenByIndex.get(sIdx)) {
@@ -184,6 +186,7 @@ export async function importStudentsFromExcel(workspaceId, file) {
       const stuRow = {
         id: nextTempId(),
         workspace_id: workspaceId,
+        import_batch_id: batchId,
         client_tx_id: stuTx,
         class_id: cls ? cls.id : null,
         class_ref: cls && cls.id < 0 ? cls.client_tx_id : null,
@@ -236,17 +239,163 @@ export async function importStudentsFromExcel(workspaceId, file) {
   if (newStudents.length) await LocalDB.putMany('students', newStudents);
   if (newQueue.length) await LocalDB.putMany('sync_queue', newQueue);
 
+  if (newStudents.length > 0) {
+    const metaKey = `stu_import_batches_${workspaceId}`;
+    const prev = (await LocalDB.getMeta(metaKey, [])) || [];
+    const next = [
+      {
+        id: batchId,
+        file_name: fileName,
+        imported: newStudents.length,
+        created_class_ids: newClasses.map((c) => c.id),
+        created_at: nowIso,
+      },
+      ...prev,
+    ].slice(0, 10);
+    await LocalDB.setMeta(metaKey, next);
+  }
+
   await SyncEngine.refreshCounts(workspaceId);
   if (SyncState.serverOnline) {
     SyncEngine.syncNow().catch(() => {});
   }
 
   return {
+    batchId,
     imported: newStudents.length,
     classesCreated: newClasses.length,
     skipped,
     skippedSheets,
   };
+}
+
+export async function getStudentImportBatchesOffline(workspaceId) {
+  return (await LocalDB.getMeta(`stu_import_batches_${workspaceId}`, [])) || [];
+}
+
+export async function bulkDeleteStudentsOffline(workspaceId, studentIds) {
+  const idSet = new Set((studentIds || []).map((v) => String(v)));
+  if (idSet.size === 0) return { deleted: 0, protected: 0 };
+
+  const [students, invoices, attendance] = await Promise.all([
+    LocalDB.getAll('students', workspaceId),
+    LocalDB.getAll('fee_invoices', workspaceId),
+    LocalDB.getAll('attendance', workspaceId),
+  ]);
+
+  const protectedIds = new Set(
+    invoices
+      .filter((inv) => inv.status !== 'void')
+      .map((inv) => String(inv.student_id))
+  );
+
+  let deleted = 0;
+  let protectedCount = 0;
+  const deletedIdSet = new Set();
+
+  for (const s of students) {
+    const sid = String(s.id);
+    if (!idSet.has(sid)) continue;
+    if (protectedIds.has(sid)) {
+      protectedCount++;
+      continue;
+    }
+    await LocalDB.remove('students', s.id);
+    deletedIdSet.add(sid);
+    deleted++;
+  }
+
+  if (deletedIdSet.size > 0) {
+    for (const a of attendance) {
+      if (deletedIdSet.has(String(a.student_id))) {
+        await LocalDB.remove('attendance', a.key);
+      }
+    }
+  }
+
+  return { deleted, protected: protectedCount };
+}
+
+export async function undoStudentImportBatchOffline(workspaceId, batchId) {
+  const students = await LocalDB.getAll('students', workspaceId);
+  const batchStuIds = students
+    .filter((s) => s.import_batch_id === batchId)
+    .map((s) => s.id);
+
+  const res = await bulkDeleteStudentsOffline(workspaceId, batchStuIds);
+
+  const metaKey = `stu_import_batches_${workspaceId}`;
+  const batches = (await LocalDB.getMeta(metaKey, [])) || [];
+  let classesRemoved = 0;
+  const remainingStudents = await LocalDB.getAll('students', workspaceId);
+  const usedClassIds = new Set(remainingStudents.map((s) => String(s.class_id || '')));
+
+  const updatedBatches = [];
+  for (const b of batches) {
+    if (b.id === batchId) {
+      for (const cid of b.created_class_ids || []) {
+        if (!usedClassIds.has(String(cid))) {
+          await LocalDB.remove('classes', cid);
+          classesRemoved++;
+        }
+      }
+      if (res.protected > 0) {
+        updatedBatches.push({ ...b, imported: res.protected });
+      }
+    } else {
+      updatedBatches.push(b);
+    }
+  }
+
+  await LocalDB.setMeta(metaKey, updatedBatches);
+  return { deleted: res.deleted, protected: res.protected, classesRemoved };
+}
+
+export async function removeDuplicateStudentsOffline(workspaceId) {
+  const [students, invoices] = await Promise.all([
+    LocalDB.getAll('students', workspaceId),
+    LocalDB.getAll('fee_invoices', workspaceId),
+  ]);
+
+  const invSet = new Set(
+    invoices
+      .filter((inv) => inv.status !== 'void')
+      .map((inv) => String(inv.student_id))
+  );
+
+  const groups = new Map();
+  for (const s of students) {
+    const normName = String(s.name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    if (!normName) continue;
+    const digitsPhone = String(s.phone || '').replace(/\D+/g, '');
+    const normGuardian = String(s.guardian_name || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const key = digitsPhone ? `${normName}|p:${digitsPhone}` : `${normName}|g:${normGuardian}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(s);
+  }
+
+  const dupIds = [];
+  let dupGroups = 0;
+  for (const members of groups.values()) {
+    if (members.length <= 1) continue;
+    dupGroups++;
+    members.sort((a, b) => {
+      const aInv = invSet.has(String(a.id)) ? 1 : 0;
+      const bInv = invSet.has(String(b.id)) ? 1 : 0;
+      if (aInv !== bInv) return bInv - aInv;
+      const aCls = a.class_id ? 1 : 0;
+      const bCls = b.class_id ? 1 : 0;
+      if (aCls !== bCls) return bCls - aCls;
+      return Number(a.id) - Number(b.id);
+    });
+    for (let i = 1; i < members.length; i++) {
+      dupIds.push(members[i].id);
+    }
+  }
+
+  if (dupIds.length === 0) return { deleted: 0, protected: 0, groups: 0 };
+  const res = await bulkDeleteStudentsOffline(workspaceId, dupIds);
+  return { ...res, groups: dupGroups };
 }
 
 export async function importProductsFromExcel(workspaceId, file) {
