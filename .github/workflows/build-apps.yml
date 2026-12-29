@@ -43,23 +43,55 @@ jobs:
             echo "FIREBASE_GOOGLE_SERVICES_JSON secret not set — building without FCM."
           fi
 
-      - name: Build Android APK
+      - name: Decode Play Store Release Keystore (if secret configured)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${{ runner.temp }}/apna-bm-release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Play Store Release Keystore decoded!"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set — falling back to unsigned debug APK."
+          fi
+
+      - name: Build Signed Play Store AAB & Signed Release APK
+        if: steps.keystore.outputs.signed == 'true'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/apna-bm-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew bundleRelease assembleRelease
+
+      - name: Build Debug APK (fallback when keystore secret not set)
+        if: steps.keystore.outputs.signed != 'true'
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Prepare named APK & OTA live-update bundle
+      - name: Prepare named APK, Play Store AAB & OTA live-update bundle
         run: |
           mkdir -p upload-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk upload-apk/Apna-Business-Manager.apk
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk upload-apk/Apna-Business-Manager.apk
+            cp android/app/build/outputs/bundle/release/app-release.aab upload-apk/Apna-Business-Manager-PlayStore-Signed.aab
+          else
+            cp android/app/build/outputs/apk/debug/app-debug.apk upload-apk/Apna-Business-Manager.apk
+          fi
           (cd dist && zip -qr ../upload-apk/apna-app-ota.zip .)
 
-      - name: Upload Android APK artifact (backup)
+      - name: Upload Android APK & Play Store AAB artifacts (backup)
         uses: actions/upload-artifact@v4
         with:
-          name: Apna-Business-Manager-Android-APK
-          path: upload-apk/Apna-Business-Manager.apk
+          name: Apna-Business-Manager-Android-Release
+          path: upload-apk/*
 
       - name: Auto-Upload APK & OTA Bundle to Hostinger (public/downloads)
         env:
