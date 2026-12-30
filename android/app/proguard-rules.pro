@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Apna Business Manager custom Capacitor plugins (reflected via @CapacitorPlugin / @PluginMethod)
+-keep class com.apnasahiwal.businessmanager.** { *; }
