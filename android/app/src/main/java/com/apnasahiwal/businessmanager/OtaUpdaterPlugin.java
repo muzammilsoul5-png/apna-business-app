@@ -33,10 +33,8 @@ public class OtaUpdaterPlugin extends Plugin {
             return;
         }
 
-        String safeVersion = (version != null ? version : "latest").replaceAll("[^a-zA-Z0-9._-]", "_");
-        if (safeVersion.isEmpty()) {
-            safeVersion = "latest";
-        }
+        String sanitizedVersion = (version != null ? version : "latest").replaceAll("[^a-zA-Z0-9._-]", "_");
+        final String safeVersion = sanitizedVersion.isEmpty() ? "latest" : sanitizedVersion;
         final String folderName = "v_" + safeVersion + "_" + System.currentTimeMillis();
 
         new Thread(() -> {
