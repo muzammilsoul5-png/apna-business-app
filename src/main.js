@@ -161,13 +161,17 @@ async function renderAppShell() {
         ).join('')}
         <div class="sidebar-footer">
           <div>${esc(session.user?.name || '')}</div>
-          <div style="font-size:11px;opacity:0.75;">DB: ${esc(LocalDB.driver())}</div>
+          <div style="font-size:11px;opacity:0.8;font-weight:700;">Version: v${esc(AppUpdater.getCurrentVersion())}</div>
+          <div style="font-size:11px;opacity:0.7;">DB: ${esc(LocalDB.driver())}</div>
         </div>
       </aside>
 
       <div class="main-area">
         <header class="topbar">
-          <div class="topbar-title">${esc(navItems.find((n) => n.id === appState.tab)?.label || 'Apna Manager')}</div>
+          <div class="topbar-title" style="display:flex;align-items:center;gap:8px;">
+            <span>${esc(navItems.find((n) => n.id === appState.tab)?.label || 'Apna Manager')}</span>
+            <span class="pill" style="font-size:10px;padding:2px 7px;background:rgba(15,118,110,0.12);color:#0f766e;font-weight:800;">v${esc(AppUpdater.getCurrentVersion())}</span>
+          </div>
           <div class="topbar-right">
             <button type="button" id="top-voice-btn" class="btn btn-primary btn-sm" title="AI Urdu Voice Entry / بول کر انٹری کریں">🎤</button>
             <button type="button" id="top-lang-btn" class="btn btn-outline btn-sm" title="Switch Urdu / English">${Preferences.getLang() === 'ur' ? 'EN' : 'اردو'}</button>
@@ -200,7 +204,7 @@ async function renderAppShell() {
   const currentUpdate = AppUpdater.getLatestUpdateInfo();
   if (updatePill && currentUpdate?.update_available) {
     updatePill.style.display = 'inline-flex';
-    updatePill.textContent = `⬆️ Update v${currentUpdate.latest_version}`;
+    updatePill.textContent = `⬆️ v${AppUpdater.getCurrentVersion()} → v${currentUpdate.latest_version}`;
     updatePill.addEventListener('click', () => AppUpdater.showModal(currentUpdate));
   }
 
@@ -280,7 +284,7 @@ async function boot() {
       const pill = document.getElementById('top-update-pill');
       if (pill && info?.update_available) {
         pill.style.display = 'inline-flex';
-        pill.textContent = `⬆️ Update v${info.latest_version}`;
+        pill.textContent = `⬆️ v${AppUpdater.getCurrentVersion()} → v${info.latest_version}`;
         pill.onclick = () => AppUpdater.showModal(info);
       }
     });
