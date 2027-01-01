@@ -75,9 +75,16 @@ export const SchoolStore = {
     };
   },
 
-  async createClass(workspaceId, { name, section = '', monthly_fee = 0, teacher_name = '' }) {
+  async createClass(
+    workspaceId,
+    { name, section = '', monthly_fee = 0, teacher_name = '', billing_type = 'monthly', duration_value = null, duration_unit = null }
+  ) {
     const cleanName = String(name || '').trim();
-    if (!cleanName) throw new Error('Class name is required. / کلاس کا نام لازمی ہے۔');
+    if (!cleanName) throw new Error('Class / Course name is required. / کلاس یا کورس کا نام لازمی ہے۔');
+
+    const bType = billing_type === 'course' ? 'course' : 'monthly';
+    const durVal = bType === 'course' && Number(duration_value) > 0 ? Math.max(1, Math.floor(Number(duration_value))) : null;
+    const durUnit = durVal && ['days', 'weeks', 'months'].includes(duration_unit) ? duration_unit : durVal ? 'months' : null;
 
     const clientTxId = txId('cls');
     const fee = Math.max(0, Number(monthly_fee) || 0);
@@ -87,6 +94,9 @@ export const SchoolStore = {
       client_tx_id: clientTxId,
       name: cleanName,
       section: String(section || '').trim() || null,
+      billing_type: bType,
+      duration_value: durVal,
+      duration_unit: durUnit,
       monthly_fee: fee,
       teacher_name: String(teacher_name || '').trim() || null,
       is_active: true,
@@ -97,10 +107,128 @@ export const SchoolStore = {
     await enqueue(workspaceId, clientTxId, 'class.create', {
       name: row.name,
       section: row.section,
+      billing_type: row.billing_type,
+      duration_value: row.duration_value,
+      duration_unit: row.duration_unit,
       monthly_fee: row.monthly_fee,
       teacher_name: row.teacher_name,
     });
     return row;
+  },
+
+  async enrollStudent(workspaceId, student, cls, opts = {}) {
+    if (!student || !cls) throw new Error('Student and Class/Course are required.');
+    const bType = (opts.billing_type || cls.billing_type || 'monthly') === 'course' ? 'course' : 'monthly';
+    const totalFee = Math.max(0, Number(opts.total_fee !== '' && opts.total_fee !== undefined ? opts.total_fee : cls.monthly_fee) || 0);
+    const discount = Math.max(0, Math.min(totalFee, Number(opts.discount || 0) || 0));
+    const finalFee = Math.max(0, Math.round((totalFee - discount) * 100) / 100);
+
+    const durVal =
+      bType === 'course'
+        ? Math.max(0, Math.floor(Number(opts.duration_value || cls.duration_value || 0))) || null
+        : null;
+    const durUnit =
+      durVal && ['days', 'weeks', 'months'].includes(opts.duration_unit || cls.duration_unit)
+        ? opts.duration_unit || cls.duration_unit
+        : durVal
+          ? 'months'
+          : null;
+
+    const startDate = opts.start_date || todayStr();
+    let endDate = opts.end_date || null;
+    if (!endDate && bType === 'course' && durVal && durUnit) {
+      const d = new Date(`${startDate}T00:00:00`);
+      if (!Number.isNaN(d.getTime())) {
+        if (durUnit === 'days') d.setDate(d.getDate() + durVal);
+        else if (durUnit === 'weeks') d.setDate(d.getDate() + durVal * 7);
+        else d.setMonth(d.getMonth() + durVal);
+        endDate = d.toISOString().slice(0, 10);
+      }
+    }
+
+    const planType = bType === 'monthly' ? 'monthly' : opts.payment_plan_type === 'installments' ? 'installments' : 'full';
+    const installmentCount = planType === 'installments' ? Math.max(2, Math.min(24, Math.floor(Number(opts.installment_count || 2)))) : null;
+
+    const clientTxId = txId('enr');
+    const row = {
+      id: tempId(),
+      workspace_id: workspaceId,
+      client_tx_id: clientTxId,
+      student_id: student.id,
+      student_ref: student.id < 0 ? student.client_tx_id : null,
+      class_id: cls.id,
+      class_ref: cls.id < 0 ? cls.client_tx_id : null,
+      billing_type: bType,
+      duration_value: durVal,
+      duration_unit: durUnit,
+      start_date: startDate,
+      end_date: endDate,
+      total_fee: totalFee,
+      discount,
+      final_fee: finalFee,
+      payment_plan_type: planType,
+      installment_count: installmentCount,
+      status: 'active',
+      note: String(opts.note || '').trim() || null,
+      updated_at: new Date().toISOString(),
+    };
+
+    await LocalDB.put('enrollments', row);
+
+    const opData = {
+      billing_type: row.billing_type,
+      duration_value: row.duration_value,
+      duration_unit: row.duration_unit,
+      start_date: row.start_date,
+      end_date: row.end_date,
+      total_fee: row.total_fee,
+      discount: row.discount,
+      payment_plan_type: row.payment_plan_type,
+      installment_count: row.installment_count,
+      note: row.note,
+    };
+    if (student.id > 0) opData.student_id = student.id;
+    else opData.student_ref = student.client_tx_id;
+    if (cls.id > 0) opData.class_id = cls.id;
+    else opData.class_ref = cls.client_tx_id;
+
+    await enqueue(workspaceId, clientTxId, 'enrollment.create', opData);
+
+    const createdInvoices = [];
+    if (opts.generateInvoice !== false && bType === 'course' && finalFee > 0) {
+      const durText = durVal && durUnit ? `${durVal} ${durUnit === 'months' ? (durVal === 1 ? 'Month' : 'Months') : durUnit === 'weeks' ? (durVal === 1 ? 'Week' : 'Weeks') : durVal === 1 ? 'Day' : 'Days'}` : '';
+      if (planType === 'installments' && installmentCount >= 2) {
+        const baseAmt = Math.floor((finalFee / installmentCount) * 100) / 100;
+        for (let i = 1; i <= installmentCount; i++) {
+          const amt = i === installmentCount ? Math.round((finalFee - baseAmt * (installmentCount - 1)) * 100) / 100 : baseAmt;
+          const dueObj = new Date(`${startDate}T00:00:00`);
+          dueObj.setMonth(dueObj.getMonth() + (i - 1));
+          const bm = `${dueObj.getFullYear()}-${String(dueObj.getMonth() + 1).padStart(2, '0')}`;
+          const dueStr = `${bm}-${String(dueObj.getDate()).padStart(2, '0')}`;
+          const label = `${cls.name} — Inst. ${i}/${installmentCount}${durText ? ` (${durText})` : ''}`;
+          createdInvoices.push(
+            await this.createFeeInvoice(workspaceId, student, bm, amt, dueStr, {
+              enrollment: row,
+              invoice_type: 'installment',
+              period_label: label,
+              installment_no: i,
+            })
+          );
+        }
+      } else {
+        const bm = startDate.slice(0, 7);
+        const label = `${cls.name} — Full Course${durText ? ` (${durText})` : ''}`;
+        createdInvoices.push(
+          await this.createFeeInvoice(workspaceId, student, bm, finalFee, endDate, {
+            enrollment: row,
+            invoice_type: 'course',
+            period_label: label,
+          })
+        );
+      }
+    }
+
+    return { enrollment: row, invoices: createdInvoices };
   },
 
   async admitStudent(workspaceId, data) {
@@ -241,14 +369,29 @@ export const SchoolStore = {
     return students.length;
   },
 
-  async createFeeInvoice(workspaceId, student, billingMonth, amount = null, dueDate = null) {
+  async createFeeInvoice(workspaceId, student, billingMonth, amount = null, dueDate = null, meta = {}) {
     const fee = Math.round((Number(amount ?? student.monthly_fee) || 0) * 100) / 100;
     if (fee <= 0) throw new Error('Fee amount must be greater than zero.');
 
+    const invoiceType = ['monthly', 'course', 'installment'].includes(meta.invoice_type) ? meta.invoice_type : 'monthly';
+    const enrollment = meta.enrollment || null;
+    const enrollmentId = enrollment ? enrollment.id : meta.enrollment_id || null;
+    const enrollmentRef = enrollment && enrollment.id < 0 ? enrollment.client_tx_id : meta.enrollment_ref || null;
+    const periodLabel = meta.period_label ? String(meta.period_label).slice(0, 120) : null;
+    const installmentNo = meta.installment_no ? Math.max(1, Math.floor(Number(meta.installment_no))) : null;
+
     const invoices = await LocalDB.getAll('fee_invoices', workspaceId);
-    const existing = invoices.find(
-      (i) => String(i.student_id) === String(student.id) && i.billing_month === billingMonth && i.status !== 'void'
-    );
+    const existing = invoices.find((i) => {
+      if (i.status === 'void' || String(i.student_id) !== String(student.id)) return false;
+      if (invoiceType === 'monthly' || !enrollmentId) {
+        return i.billing_month === billingMonth && (i.invoice_type || 'monthly') === 'monthly';
+      }
+      return (
+        String(i.enrollment_id) === String(enrollmentId) &&
+        (i.invoice_type || 'monthly') === invoiceType &&
+        (installmentNo ? Number(i.installment_no) === installmentNo : true)
+      );
+    });
     if (existing) return existing;
 
     const clientTxId = txId('inv');
@@ -258,8 +401,13 @@ export const SchoolStore = {
       client_tx_id: clientTxId,
       student_id: student.id,
       student_ref: student.id < 0 ? student.client_tx_id : null,
-      number: `OFF-${String(Date.now()).slice(-6)}`,
+      enrollment_id: enrollmentId,
+      enrollment_ref: enrollmentRef,
+      number: `OFF-${String(Date.now()).slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`,
       billing_month: billingMonth,
+      invoice_type: invoiceType,
+      period_label: periodLabel,
+      installment_no: installmentNo,
       date: todayStr(),
       due_date: dueDate || null,
       amount: fee,
@@ -271,28 +419,52 @@ export const SchoolStore = {
     };
 
     await LocalDB.put('fee_invoices', row);
+    const freshStu = (await LocalDB.get('students', student.id)) || student;
     await LocalDB.put('students', {
-      ...student,
-      balance: Math.round((Number(student.balance || 0) + fee) * 100) / 100,
+      ...freshStu,
+      balance: Math.round((Number(freshStu.balance || 0) + fee) * 100) / 100,
     });
 
-    const opData = { billing_month: billingMonth, amount: fee, due_date: dueDate || null };
+    const opData = {
+      billing_month: billingMonth,
+      invoice_type: invoiceType,
+      period_label: periodLabel,
+      installment_no: installmentNo,
+      amount: fee,
+      due_date: dueDate || null,
+    };
     if (student.id > 0) opData.student_id = student.id;
     else opData.student_ref = student.client_tx_id;
+    if (enrollmentId && enrollmentId > 0) opData.enrollment_id = enrollmentId;
+    else if (enrollmentRef) opData.enrollment_ref = enrollmentRef;
 
     await enqueue(workspaceId, clientTxId, 'fee.invoice', opData);
     return row;
   },
 
   async generateMonthlyInvoices(workspaceId, billingMonth) {
-    const students = (await LocalDB.getAll('students', workspaceId)).filter(
-      (s) => s.status !== 'left' && Number(s.monthly_fee) > 0
-    );
-    const invoices = await LocalDB.getAll('fee_invoices', workspaceId);
+    const [allStudents, allClasses, invoices] = await Promise.all([
+      LocalDB.getAll('students', workspaceId),
+      LocalDB.getAll('classes', workspaceId),
+      LocalDB.getAll('fee_invoices', workspaceId),
+    ]);
+    const classMap = new Map(allClasses.map((c) => [String(c.id), c]));
+
+    // Only generate monthly challans for monthly classes/students — NEVER double-bill course-only academy students!
+    const students = allStudents.filter((s) => {
+      if (s.status === 'left' || Number(s.monthly_fee) <= 0) return false;
+      const cls = s.class_id ? classMap.get(String(s.class_id)) : null;
+      return !cls || (cls.billing_type || 'monthly') === 'monthly';
+    });
+
     let created = 0;
     for (const s of students) {
       const exists = invoices.some(
-        (i) => String(i.student_id) === String(s.id) && i.billing_month === billingMonth && i.status !== 'void'
+        (i) =>
+          String(i.student_id) === String(s.id) &&
+          i.billing_month === billingMonth &&
+          (i.invoice_type || 'monthly') === 'monthly' &&
+          i.status !== 'void'
       );
       if (!exists) {
         await this.createFeeInvoice(workspaceId, s, billingMonth);
@@ -329,6 +501,20 @@ export const SchoolStore = {
       });
     }
 
+    const payTxId = txId('pay');
+    await LocalDB.put('fee_payments', {
+      id: tempId(),
+      workspace_id: workspaceId,
+      invoice_id: invoice.id,
+      student_id: invoice.student_id,
+      amount: pay,
+      account_id: accountId ? Number(accountId) : null,
+      date: payDate,
+      receipt_no: `RCP-${String(Date.now()).slice(-6)}`,
+      client_tx_id: payTxId,
+      created_at: new Date().toISOString(),
+    });
+
     const opData = {
       amount: pay,
       account_id: accountId ? Number(accountId) : null,
@@ -337,7 +523,7 @@ export const SchoolStore = {
     if (invoice.id > 0) opData.invoice_id = invoice.id;
     else opData.invoice_ref = invoice.client_tx_id;
 
-    await enqueue(workspaceId, txId('pay'), 'fee.collect', opData);
+    await enqueue(workspaceId, payTxId, 'fee.collect', opData);
     return updated;
   },
 };

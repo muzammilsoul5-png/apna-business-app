@@ -88,36 +88,54 @@ export async function renderClasses(el, ws, rerender) {
 
   el.innerHTML = `
     <div class="card">
-      <div class="card-head"><h3 class="card-title">Add New Class / نئی کلاس بنائیں</h3></div>
+      <div class="card-head"><h3 class="card-title">Add New Class / Course — نئی کلاس یا کورس بنائیں</h3></div>
       <form id="cls-form">
         <div class="form-grid">
-          <div class="field"><label>Class Name *</label><input id="cls-name" placeholder="e.g. Class 9" required /></div>
-          <div class="field"><label>Section</label><input id="cls-section" placeholder="A / Boys" /></div>
-          <div class="field"><label>Monthly Fee (Rs.)</label><input id="cls-fee" type="number" min="0" value="0" /></div>
-          <div class="field"><label>Teacher Name</label><input id="cls-teacher" placeholder="Optional" /></div>
+          <div class="field"><label>Class / Course Name *</label><input id="cls-name" placeholder="e.g. Class 9 or AutoCAD" required /></div>
+          <div class="field"><label>Section / Batch</label><input id="cls-section" placeholder="A / Morning / Evening" /></div>
+          <div class="field">
+            <label>Billing Type / فیس کی قسم</label>
+            <select id="cls-billing-type">
+              <option value="monthly">Monthly Fee (School / ماہانہ)</option>
+              <option value="course">Full Course Fee (Academy / یکمشت کورس)</option>
+            </select>
+          </div>
+          <div class="field"><label id="cls-fee-label">Monthly Fee (Rs.)</label><input id="cls-fee" type="number" min="0" value="0" /></div>
+          <div class="field" id="cls-dur-val-wrap" style="display:none;"><label>Duration Value / مدت</label><input id="cls-dur-val" type="number" min="1" placeholder="e.g. 3" /></div>
+          <div class="field" id="cls-dur-unit-wrap" style="display:none;">
+            <label>Duration Unit</label>
+            <select id="cls-dur-unit">
+              <option value="months">Months / مہینے</option>
+              <option value="weeks">Weeks / ہفتے</option>
+              <option value="days">Days / دن</option>
+            </select>
+          </div>
+          <div class="field"><label>Teacher / Instructor</label><input id="cls-teacher" placeholder="Optional" /></div>
         </div>
-        <button type="submit" class="btn btn-primary">Save Class Offline / کلاس محفوظ کریں</button>
+        <button type="submit" class="btn btn-primary">Save Class / Course Offline</button>
       </form>
     </div>
 
     <div class="card">
-      <div class="card-head"><h3 class="card-title">Classes (${classes.length})</h3></div>
+      <div class="card-head"><h3 class="card-title">Classes &amp; Courses (${classes.length})</h3></div>
       ${
         classes.length === 0
-          ? `<div class="empty-state">No classes yet. Add your first class above.</div>`
+          ? `<div class="empty-state">No classes or courses yet. Add your first one above.</div>`
           : `<div class="table-wrap"><table>
-              <thead><tr><th>Class</th><th>Section</th><th>Monthly Fee</th><th>Students</th><th>Sync</th></tr></thead>
+              <thead><tr><th>Class / Course</th><th>Type &amp; Duration</th><th>Fee</th><th>Students</th><th>Sync</th></tr></thead>
               <tbody>
                 ${classes
-                  .map(
-                    (c) => `<tr>
-                      <td><strong>${esc(c.name)}</strong>${c.teacher_name ? `<br/><small style="color:var(--muted);">${esc(c.teacher_name)}</small>` : ''}</td>
-                      <td>${esc(c.section || '—')}</td>
-                      <td>${esc(money(c.monthly_fee))}</td>
+                  .map((c) => {
+                    const isCourse = (c.billing_type || 'monthly') === 'course';
+                    const durText = isCourse && c.duration_value ? `${c.duration_value} ${c.duration_unit || 'months'}` : '—';
+                    return `<tr>
+                      <td><strong>${esc(c.name)}</strong>${c.section ? ` <small style="color:var(--muted);">(${esc(c.section)})</small>` : ''}${c.teacher_name ? `<br/><small style="color:var(--muted);">${esc(c.teacher_name)}</small>` : ''}</td>
+                      <td><span class="pill ${isCourse ? 'pill-info' : 'pill-ok'}">${isCourse ? 'Course' : 'Monthly'}</span>${isCourse && durText !== '—' ? ` <small style="color:var(--muted);">${esc(durText)}</small>` : ''}</td>
+                      <td>${esc(money(c.monthly_fee))}<br/><small style="color:var(--muted);">${isCourse ? 'Full Course' : '/ month'}</small></td>
                       <td>${countByClass.get(String(c.id)) || 0}</td>
                       <td>${c.id < 0 ? `<span class="pill pill-off">Pending</span>` : `<span class="pill pill-ok">Synced</span>`}</td>
-                    </tr>`
-                  )
+                    </tr>`;
+                  })
                   .join('')}
               </tbody>
             </table></div>`
@@ -125,16 +143,32 @@ export async function renderClasses(el, ws, rerender) {
     </div>
   `;
 
+  const billingTypeSel = el.querySelector('#cls-billing-type');
+  const feeLabel = el.querySelector('#cls-fee-label');
+  const durValWrap = el.querySelector('#cls-dur-val-wrap');
+  const durUnitWrap = el.querySelector('#cls-dur-unit-wrap');
+  const syncClsForm = () => {
+    const isCourse = billingTypeSel.value === 'course';
+    feeLabel.textContent = isCourse ? 'Total Course Fee (Rs.)' : 'Monthly Fee (Rs.)';
+    durValWrap.style.display = isCourse ? '' : 'none';
+    durUnitWrap.style.display = isCourse ? '' : 'none';
+  };
+  billingTypeSel.addEventListener('change', syncClsForm);
+  syncClsForm();
+
   el.querySelector('#cls-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
       await SchoolStore.createClass(ws.workspace_id, {
         name: el.querySelector('#cls-name').value,
         section: el.querySelector('#cls-section').value,
+        billing_type: billingTypeSel.value,
+        duration_value: el.querySelector('#cls-dur-val').value || null,
+        duration_unit: el.querySelector('#cls-dur-unit').value || 'months',
         monthly_fee: el.querySelector('#cls-fee').value,
         teacher_name: el.querySelector('#cls-teacher').value,
       });
-      showToast('Class saved locally! / کلاس محفوظ ہو گئی');
+      showToast(billingTypeSel.value === 'course' ? 'Course saved locally! / کورس محفوظ ہو گیا' : 'Class saved locally! / کلاس محفوظ ہو گئی');
       rerender();
     } catch (err) {
       showToast(err.message);
@@ -327,7 +361,10 @@ export async function renderStudents(el, ws, rerender, state) {
                 <span class="pill pill-ok" style="font-family:monospace;">PIN: ${esc(pin)}</span>
                 ${waPhone ? `<a href="https://wa.me/${waPhone}?text=${waText}" target="_blank" class="btn btn-outline btn-sm" style="text-decoration:none;margin-left:4px;">WhatsApp</a>` : ''}
               </td>
-              <td><button type="button" class="btn btn-outline btn-sm edit-stu" data-id="${s.id}">Edit</button></td>
+              <td>
+                <button type="button" class="btn btn-primary btn-sm enroll-stu" data-id="${s.id}" style="margin-right:4px;">+ Course</button>
+                <button type="button" class="btn btn-outline btn-sm edit-stu" data-id="${s.id}">Edit</button>
+              </td>
             </tr>`;
           })
           .join('')}
@@ -500,7 +537,125 @@ export async function renderStudents(el, ws, rerender, state) {
     });
   });
 
-  listWrap.addEventListener('click', (e) => {
+  listWrap.addEventListener('click', async (e) => {
+    const enrollBtn = e.target.closest('.enroll-stu');
+    if (enrollBtn) {
+      const stu = students.find((s) => String(s.id) === enrollBtn.dataset.id);
+      if (!stu) return;
+      const existingEnrs = (await LocalDB.getAll('enrollments', ws.workspace_id)).filter(
+        (x) => String(x.student_id) === String(stu.id)
+      );
+      const overlay = document.createElement('div');
+      overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,.68);display:flex;align-items:center;justify-content:center;padding:16px;';
+      overlay.innerHTML = `
+        <div style="width:100%;max-width:480px;max-height:90vh;overflow:auto;background:#fff;color:#0f172a;border-radius:16px;padding:18px;box-shadow:0 24px 60px rgba(0,0,0,.35);">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3 style="margin:0;font-size:16px;">Enroll in Course / کورس میں داخلہ</h3>
+            <button type="button" id="enr-close" class="btn btn-outline btn-sm">✕</button>
+          </div>
+          <div style="font-size:12px;color:#475569;margin-bottom:10px;">
+            Student: <strong>${esc(stu.name)}</strong> ${stu.roll_no ? `(#${esc(stu.roll_no)})` : ''}
+            ${existingEnrs.length ? `<div style="margin-top:6px;">Enrolled (${existingEnrs.length}): ${existingEnrs.map((x) => { const c = classMap.get(String(x.class_id)); return `<span class="pill pill-info" style="font-size:10px;margin:2px;">${esc(c?.name || 'Course')} (${esc(money(x.final_fee))})</span>`; }).join('')}</div>` : ''}
+          </div>
+          <form id="enr-form" class="form-grid" style="grid-template-columns:1fr 1fr;gap:10px;">
+            <div class="field" style="grid-column:1/-1;">
+              <label>Select Class / Course *</label>
+              <select id="enr-class" required>
+                <option value="">-- Choose Course / Class --</option>
+                ${classes.map((c) => `<option value="${c.id}" data-fee="${c.monthly_fee}" data-type="${c.billing_type || 'monthly'}" data-dv="${c.duration_value || ''}" data-du="${c.duration_unit || 'months'}">${esc(c.name)} — ${money(c.monthly_fee)} (${(c.billing_type || 'monthly') === 'course' ? `Course${c.duration_value ? ` ${c.duration_value} ${c.duration_unit || 'mo'}` : ''}` : 'Monthly'})</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Total Fee (Rs.) *</label>
+              <input id="enr-total-fee" type="number" min="0" required />
+            </div>
+            <div class="field">
+              <label>Discount (Rs.)</label>
+              <input id="enr-discount" type="number" min="0" value="0" />
+            </div>
+            <div class="field">
+              <label>Duration</label>
+              <input id="enr-dur-val" type="number" min="1" placeholder="e.g. 3" />
+            </div>
+            <div class="field">
+              <label>Unit</label>
+              <select id="enr-dur-unit">
+                <option value="months">Months</option>
+                <option value="weeks">Weeks</option>
+                <option value="days">Days</option>
+              </select>
+            </div>
+            <div class="field" style="grid-column:1/-1;">
+              <label>Payment Plan / ادائیگی کا طریقہ</label>
+              <select id="enr-plan">
+                <option value="full">Full Course Payment (accepts partial receipts too)</option>
+                <option value="installments">Installments Plan (اقساط)</option>
+              </select>
+            </div>
+            <div class="field" id="enr-inst-wrap" style="display:none;grid-column:1/-1;">
+              <label>Number of Installments / قسطوں کی تعداد</label>
+              <input id="enr-inst-count" type="number" min="2" max="24" value="2" />
+            </div>
+            <div class="field" style="grid-column:1/-1;">
+              <label>Start Date</label>
+              <input id="enr-start" type="date" value="${todayStr()}" />
+            </div>
+            <div style="grid-column:1/-1;display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+              <button type="button" id="enr-cancel" class="btn btn-outline btn-sm">Cancel</button>
+              <button type="submit" class="btn btn-primary btn-sm">Enroll &amp; Create Challan</button>
+            </div>
+          </form>
+        </div>
+      `;
+      document.body.appendChild(overlay);
+      const close = () => overlay.remove();
+      overlay.querySelector('#enr-close').onclick = close;
+      overlay.querySelector('#enr-cancel').onclick = close;
+
+      const clsSel = overlay.querySelector('#enr-class');
+      const feeInp = overlay.querySelector('#enr-total-fee');
+      const dvInp = overlay.querySelector('#enr-dur-val');
+      const duSel = overlay.querySelector('#enr-dur-unit');
+      const planSel = overlay.querySelector('#enr-plan');
+      const instWrap = overlay.querySelector('#enr-inst-wrap');
+
+      clsSel.addEventListener('change', () => {
+        const opt = clsSel.selectedOptions[0];
+        if (!opt || !opt.value) return;
+        feeInp.value = opt.dataset.fee || '0';
+        dvInp.value = opt.dataset.dv || '';
+        duSel.value = opt.dataset.du || 'months';
+      });
+      planSel.addEventListener('change', () => {
+        instWrap.style.display = planSel.value === 'installments' ? '' : 'none';
+      });
+
+      overlay.querySelector('#enr-form').addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const cls = classes.find((c) => String(c.id) === clsSel.value);
+        if (!cls) return showToast('Select a course first.');
+        try {
+          const res = await SchoolStore.enrollStudent(ws.workspace_id, stu, cls, {
+            billing_type: cls.billing_type === 'course' ? 'course' : 'course',
+            total_fee: Number(feeInp.value || 0),
+            discount: Number(overlay.querySelector('#enr-discount').value || 0),
+            duration_value: dvInp.value ? Number(dvInp.value) : null,
+            duration_unit: duSel.value,
+            payment_plan_type: planSel.value,
+            installment_count: planSel.value === 'installments' ? Number(overlay.querySelector('#enr-inst-count').value || 2) : null,
+            start_date: overlay.querySelector('#enr-start').value || todayStr(),
+            generateInvoice: true,
+          });
+          close();
+          showToast(`Enrolled in ${cls.name}! Generated ${res.invoices.length} challan(s).`);
+          rerender();
+        } catch (err) {
+          showToast(err.message);
+        }
+      });
+      return;
+    }
+
     const btn = e.target.closest('.edit-stu');
     if (!btn) return;
     state.editingStudentId = btn.dataset.id;
@@ -658,27 +813,48 @@ export async function renderAttendance(el, ws, rerender, state) {
 export async function renderFees(el, ws, rerender, state) {
   const month = state.feeMonth || currentMonthStr();
   const statusFilter = state.feeStatus || 'all';
-  const [students, invoices, accounts] = await Promise.all([
+  const typeFilter = state.feeType || 'all';
+  const [students, invoices, accounts, payments] = await Promise.all([
     LocalDB.getAll('students', ws.workspace_id),
     LocalDB.getAll('fee_invoices', ws.workspace_id),
     LocalDB.getAll('accounts', ws.workspace_id),
+    LocalDB.getAll('fee_payments', ws.workspace_id),
   ]);
 
   const stuMap = new Map(students.map((s) => [String(s.id), s]));
   const defaultAcc = accounts.find((a) => a.is_default) || accounts[0] || null;
+  const paymentsByInv = new Map();
+  for (const p of payments) {
+    const k = String(p.invoice_id);
+    if (!paymentsByInv.has(k)) paymentsByInv.set(k, []);
+    paymentsByInv.get(k).push(p);
+  }
 
   const list = invoices
-    .filter((i) => (!month || i.billing_month === month) && (statusFilter === 'all' || i.status === statusFilter))
+    .filter((i) => {
+      const iType = i.invoice_type || 'monthly';
+      if (typeFilter !== 'all' && iType !== typeFilter) return false;
+      if (statusFilter !== 'all' && i.status !== statusFilter) return false;
+      if (month && iType === 'monthly' && i.billing_month !== month) return false;
+      if (month && iType !== 'monthly' && typeFilter !== 'course' && typeFilter !== 'installment' && i.billing_month !== month && Number(i.due || 0) <= 0) return false;
+      return true;
+    })
     .sort((a, b) => Number(b.due || 0) - Number(a.due || 0));
 
   el.innerHTML = `
     <div class="card">
       <div class="card-head">
-        <h3 class="card-title">Monthly Fee Challans / ماہانہ فیس</h3>
-        <button type="button" id="gen-fees-btn" class="btn btn-primary btn-sm">Generate ${esc(month)} Challans / چالان بنائیں</button>
+        <h3 class="card-title">Fee Challans — Monthly &amp; Course Fees</h3>
+        <button type="button" id="gen-fees-btn" class="btn btn-primary btn-sm">Generate ${esc(month)} Monthly Challans</button>
       </div>
       <div class="toolbar">
         <input type="month" id="fee-month" value="${esc(month)}" />
+        <select id="fee-type">
+          <option value="all" ${typeFilter === 'all' ? 'selected' : ''}>All Types</option>
+          <option value="monthly" ${typeFilter === 'monthly' ? 'selected' : ''}>Monthly (School)</option>
+          <option value="course" ${typeFilter === 'course' ? 'selected' : ''}>Full Course (Academy)</option>
+          <option value="installment" ${typeFilter === 'installment' ? 'selected' : ''}>Installments (اقساط)</option>
+        </select>
         <select id="fee-status">
           <option value="all" ${statusFilter === 'all' ? 'selected' : ''}>All Status</option>
           <option value="unpaid" ${statusFilter === 'unpaid' ? 'selected' : ''}>Unpaid</option>
@@ -696,16 +872,22 @@ export async function renderFees(el, ws, rerender, state) {
 
       ${
         list.length === 0
-          ? `<div class="empty-state">No challans for ${esc(month)}. Click "Generate Challans" above.</div>`
+          ? `<div class="empty-state">No challans found. Use "Generate Monthly Challans" or enroll a student in a course from Students tab.</div>`
           : `<div class="table-wrap"><table>
               <thead><tr><th>Challan #</th><th>Student</th><th>Amount</th><th>Paid</th><th>Due</th><th>Status</th><th></th></tr></thead>
               <tbody>
                 ${list
                   .map((inv) => {
                     const stu = stuMap.get(String(inv.student_id));
+                    const iType = inv.invoice_type || 'monthly';
                     const pillCls = inv.status === 'paid' ? 'pill-ok' : inv.status === 'partial' ? 'pill-info' : 'pill-off';
+                    const typeBadge = iType === 'course'
+                      ? `<span class="pill pill-info" style="padding:1px 6px;font-size:10px;margin-left:4px;">Course</span>`
+                      : iType === 'installment'
+                        ? `<span class="pill pill-off" style="padding:1px 6px;font-size:10px;margin-left:4px;">Inst #${esc(inv.installment_no || '')}</span>`
+                        : '';
                     return `<tr>
-                      <td><strong>${esc(inv.number || '—')}</strong><br/><small style="color:var(--muted);">${esc(inv.billing_month)}</small></td>
+                      <td><strong>${esc(inv.number || '—')}</strong>${typeBadge}<br/><small style="color:var(--muted);">${esc(inv.period_label || inv.billing_month)}</small></td>
                       <td>${esc(stu?.name || `#${inv.student_id}`)}</td>
                       <td>${esc(money(inv.amount))}</td>
                       <td>${esc(money(inv.paid))}</td>
@@ -731,6 +913,10 @@ export async function renderFees(el, ws, rerender, state) {
 
   el.querySelector('#fee-month').addEventListener('change', (e) => {
     state.feeMonth = e.target.value;
+    rerender();
+  });
+  el.querySelector('#fee-type').addEventListener('change', (e) => {
+    state.feeType = e.target.value;
     rerender();
   });
   el.querySelector('#fee-status').addEventListener('change', (e) => {
@@ -772,7 +958,7 @@ export async function renderFees(el, ws, rerender, state) {
         `*${ws.name}*`,
         `📄 Fee Challan / فیس چالان: ${inv.number || ''}`,
         `🎓 Student / طالب علم: ${stu?.name || '#' + inv.student_id}`,
-        `📅 Month / مہینہ: ${inv.billing_month || ''}`,
+        `📅 Period / کورس: ${inv.period_label || inv.billing_month || ''}`,
         `💰 Total Fee: ${money(inv.amount)} | Paid: ${money(inv.paid)}`,
         due > 0
           ? `⚠️ *Balance Due / بقایا فیس: ${money(due)}*\nبراہِ کرم مقررہ تاریخ تک فیس جمع کروا دیں۔ شکریہ!`
@@ -790,21 +976,30 @@ export async function renderFees(el, ws, rerender, state) {
       const wsMeta = await LocalDB.getMeta(`workspace_${ws.workspace_id}`, {});
       const win = window.open('', '_blank', 'width=420,height=600');
       if (!win) return showToast('Allow pop-ups to print challan.');
+      const invPays = paymentsByInv.get(String(inv.id)) || [];
+      const payRowsHtml = invPays.length
+        ? `<h4 style="margin:14px 0 6px;font-size:13px;">Payment Receipts / ادائیگیوں کی تفصیل</h4>
+           <table><thead><tr><th>Receipt #</th><th>Date</th><th>Amount</th></tr></thead><tbody>
+             ${invPays.map((p) => `<tr><td>${esc(p.receipt_no || '—')}</td><td>${esc(p.date || '')}</td><td><strong>${esc(money(p.amount))}</strong></td></tr>`).join('')}
+           </tbody></table>`
+        : '';
+      const headingLabel = (inv.invoice_type || 'monthly') === 'course' ? 'COURSE FEE INVOICE' : (inv.invoice_type || 'monthly') === 'installment' ? 'INSTALLMENT CHALLAN' : 'FEE CHALLAN';
       win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${esc(inv.number)}</title>
         <style>body{font-family:Segoe UI,sans-serif;padding:20px;color:#111}h2{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{border:1px solid #cbd5e1;padding:7px;font-size:13px;text-align:left}.muted{color:#64748b;font-size:12px}@media print{button{display:none}}</style>
         </head><body>
         <h2>${esc(wsMeta?.name || ws.name)}</h2>
         <div class="muted">${esc(wsMeta?.invoice?.address || '')} ${esc(wsMeta?.invoice?.phone || '')}</div>
-        <hr/><h3>FEE CHALLAN: ${esc(inv.number)}</h3>
+        <hr/><h3>${headingLabel}: ${esc(inv.number)}</h3>
         <table>
           <tr><th>Student</th><td>${esc(stu?.name || `#${inv.student_id}`)}</td></tr>
           <tr><th>Roll / Family</th><td>${esc(stu?.roll_no || '—')} ${stu?.family_code ? `/ ${esc(stu.family_code)}` : ''}</td></tr>
-          <tr><th>Billing Month</th><td>${esc(inv.billing_month)}</td></tr>
+          <tr><th>${(inv.invoice_type || 'monthly') === 'monthly' ? 'Billing Month' : 'Course / Plan'}</th><td>${esc(inv.period_label || inv.billing_month)}</td></tr>
           <tr><th>Total Fee</th><td><strong>${esc(money(inv.amount))}</strong></td></tr>
-          <tr><th>Paid</th><td>${esc(money(inv.paid))}</td></tr>
-          <tr><th>Balance Due</th><td><strong>${esc(money(inv.due))}</strong></td></tr>
+          <tr><th>Total Paid</th><td>${esc(money(inv.paid))}</td></tr>
+          <tr><th>Remaining Due</th><td><strong>${esc(money(inv.due))}</strong></td></tr>
           <tr><th>Status</th><td>${esc(inv.status).toUpperCase()}</td></tr>
         </table>
+        ${payRowsHtml}
         <p class="muted">${esc(wsMeta?.invoice?.footer || 'Thank you! — شکریہ')}</p>
         <button onclick="window.print()" style="padding:8px 16px;font-weight:700;">Print Challan</button>
         </body></html>`);

@@ -8,14 +8,16 @@
  */
 
 export const DB_NAME = 'apna_sahiwal_local_v3';
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 export const STORES = {
   meta: { keyPath: 'key' },
   accounts: { keyPath: 'id', indexes: ['workspace_id'] },
   classes: { keyPath: 'id', indexes: ['workspace_id', 'client_tx_id'] },
   students: { keyPath: 'id', indexes: ['workspace_id', 'class_id', 'client_tx_id'] },
-  fee_invoices: { keyPath: 'id', indexes: ['workspace_id', 'student_id', 'billing_month', 'client_tx_id'] },
+  enrollments: { keyPath: 'id', indexes: ['workspace_id', 'student_id', 'class_id', 'client_tx_id'] },
+  fee_invoices: { keyPath: 'id', indexes: ['workspace_id', 'student_id', 'enrollment_id', 'billing_month', 'client_tx_id'] },
+  fee_payments: { keyPath: 'id', indexes: ['workspace_id', 'invoice_id', 'student_id', 'date'] },
   attendance: { keyPath: 'key', indexes: ['workspace_id', 'date', 'student_id'] },
   products: { keyPath: 'id', indexes: ['workspace_id', 'client_tx_id'] },
   parties: { keyPath: 'id', indexes: ['workspace_id', 'type', 'client_tx_id'] },
@@ -55,12 +57,40 @@ CREATE TABLE IF NOT EXISTS classes (
   client_tx_id TEXT,
   name TEXT NOT NULL,
   section TEXT,
+  billing_type TEXT DEFAULT 'monthly',
+  duration_value INTEGER,
+  duration_unit TEXT,
   monthly_fee REAL DEFAULT 0,
   teacher_name TEXT,
   is_active INTEGER DEFAULT 1,
   updated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_classes_ws ON classes(workspace_id);
+
+CREATE TABLE IF NOT EXISTS enrollments (
+  id INTEGER PRIMARY KEY,
+  workspace_id INTEGER NOT NULL,
+  client_tx_id TEXT,
+  student_id INTEGER NOT NULL,
+  student_ref TEXT,
+  class_id INTEGER NOT NULL,
+  class_ref TEXT,
+  billing_type TEXT DEFAULT 'monthly',
+  duration_value INTEGER,
+  duration_unit TEXT,
+  start_date TEXT,
+  end_date TEXT,
+  total_fee REAL DEFAULT 0,
+  discount REAL DEFAULT 0,
+  final_fee REAL DEFAULT 0,
+  payment_plan_type TEXT DEFAULT 'monthly',
+  installment_count INTEGER,
+  status TEXT DEFAULT 'active',
+  note TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_enrollments_ws ON enrollments(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_enrollments_stu ON enrollments(student_id);
 
 CREATE TABLE IF NOT EXISTS students (
   id INTEGER PRIMARY KEY,
@@ -91,8 +121,13 @@ CREATE TABLE IF NOT EXISTS fee_invoices (
   client_tx_id TEXT,
   student_id INTEGER,
   student_ref TEXT,
+  enrollment_id INTEGER,
+  enrollment_ref TEXT,
   number TEXT,
   billing_month TEXT NOT NULL,
+  invoice_type TEXT DEFAULT 'monthly',
+  period_label TEXT,
+  installment_no INTEGER,
   date TEXT,
   due_date TEXT,
   amount REAL DEFAULT 0,
@@ -104,6 +139,20 @@ CREATE TABLE IF NOT EXISTS fee_invoices (
 );
 CREATE INDEX IF NOT EXISTS idx_invoices_ws ON fee_invoices(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_invoices_stu ON fee_invoices(student_id);
+
+CREATE TABLE IF NOT EXISTS fee_payments (
+  id INTEGER PRIMARY KEY,
+  workspace_id INTEGER NOT NULL,
+  invoice_id INTEGER NOT NULL,
+  student_id INTEGER,
+  amount REAL DEFAULT 0,
+  account_id INTEGER,
+  date TEXT,
+  receipt_no TEXT,
+  client_tx_id TEXT,
+  created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_fee_pay_inv ON fee_payments(invoice_id);
 
 CREATE TABLE IF NOT EXISTS attendance (
   key TEXT PRIMARY KEY,

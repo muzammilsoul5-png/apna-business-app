@@ -118,6 +118,7 @@ async function storeSnapshotRows(workspaceId, payload, replace = false) {
   }
   await mergeSafeRows('classes', workspaceId, payload.classes, pendingIds);
   await mergeSafeRows('students', workspaceId, payload.students, pendingIds);
+  await mergeSafeRows('enrollments', workspaceId, payload.enrollments, pendingIds);
   await mergeSafeRows('fee_invoices', workspaceId, payload.fee_invoices, pendingIds);
   if (Array.isArray(payload.attendance)) {
     await LocalDB.putMany(
@@ -206,6 +207,19 @@ async function reconcileAppliedOperation(workspaceId, op, result) {
       key: attKey(realData.student_id, realData.date),
       workspace_id: workspaceId,
     });
+  } else if (op.type === 'enrollment.create') {
+    const all = await LocalDB.getAll('enrollments', workspaceId);
+    const temp = all.find((e) => e.client_tx_id === op.client_tx_id && e.id < 0);
+    if (temp) {
+      await LocalDB.remove('enrollments', temp.id);
+      const invoices = await LocalDB.getAll('fee_invoices', workspaceId);
+      for (const inv of invoices) {
+        if (String(inv.enrollment_id) === String(temp.id) || inv.enrollment_ref === op.client_tx_id) {
+          await LocalDB.put('fee_invoices', { ...inv, enrollment_id: realData.id, enrollment_ref: null });
+        }
+      }
+    }
+    await LocalDB.put('enrollments', { ...realData, workspace_id: workspaceId, client_tx_id: op.client_tx_id });
   } else if (op.type === 'fee.invoice') {
     const all = await LocalDB.getAll('fee_invoices', workspaceId);
     const temp = all.find((i) => i.client_tx_id === op.client_tx_id && i.id < 0);
