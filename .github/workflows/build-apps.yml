@@ -27,7 +27,10 @@ jobs:
       - name: Install dependencies & build web bundle
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: 1
+          BM_VERSION: ${{ format('2.1.{0}', github.run_number) }}
         run: |
+          printf "export const APP_VERSION = '%s';\n" "$BM_VERSION" > src/config/version.js
+          echo "Building Apna Business Manager version $BM_VERSION"
           npm install --no-audit --no-fund
           npm run build
           npx cap sync android
@@ -95,6 +98,7 @@ jobs:
 
       - name: Auto-Upload APK & OTA Bundle to Hostinger (public/downloads)
         env:
+          BM_VERSION: ${{ format('2.1.{0}', github.run_number) }}
           HOST: ${{ secrets.HOSTINGER_HOST }}
           USER: ${{ secrets.HOSTINGER_USER }}
           SSHPASS: ${{ secrets.HOSTINGER_PASS }}
@@ -107,10 +111,12 @@ jobs:
           fi
           PORT="${PORT:-65002}"
           TARGET="${TARGET:-domains/apnasahiwal.com/public_html/public/downloads}"
+          APP_ROOT="$(dirname "$(dirname "$TARGET")")"
           sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
           sshpass -e ssh -p "$PORT" -o StrictHostKeyChecking=no "${USER}@${HOST}" "mkdir -p '${TARGET}'"
           sshpass -e scp -P "$PORT" -o StrictHostKeyChecking=no upload-apk/Apna-Business-Manager.apk upload-apk/apna-app-ota.zip "${USER}@${HOST}:${TARGET}/"
           echo "Uploaded Apna-Business-Manager.apk and apna-app-ota.zip to Hostinger!"
+          sshpass -e ssh -p "$PORT" -o StrictHostKeyChecking=no "${USER}@${HOST}" "cd '${APP_ROOT}' && php artisan app:bump-release business-manager '${BM_VERSION}'" || echo "Auto version bump skipped (pull latest backend on server)."
 
   build-windows-exe:
     name: Build Windows Installer (.exe)
