@@ -13,24 +13,24 @@ export async function renderBusinessDashboard(el, ws, navigate) {
 
   el.innerHTML = `
     <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-label">Today's Sales / آج کی سیل</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="sales">
+        <div class="stat-label">Today's Sales / آج کی سیل <span class="stat-go">→</span></div>
         <div class="stat-value" style="color:var(--ok);">${esc(money(stats.todaySales, cur))}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Products / کل آئٹمز</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="stock">
+        <div class="stat-label">Products / کل آئٹمز <span class="stat-go">→</span></div>
         <div class="stat-value">${stats.totalProducts} <span style="font-size:13px;color:var(--danger);">(${stats.lowStock} low)</span></div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Khata Receivable / لینے ہیں</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="khata">
+        <div class="stat-label">Khata Receivable / لینے ہیں <span class="stat-go">→</span></div>
         <div class="stat-value" style="color:var(--warn);">${esc(money(stats.totalReceivable, cur))}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Suppliers Payable / دینے ہیں</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="khata">
+        <div class="stat-label">Suppliers Payable / دینے ہیں <span class="stat-go">→</span></div>
         <div class="stat-value" style="color:var(--danger);">${esc(money(stats.totalPayable, cur))}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Pending Sync / اپ لوڈ باقی</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="sync">
+        <div class="stat-label">Pending Sync / اپ لوڈ باقی <span class="stat-go">→</span></div>
         <div class="stat-value">${stats.pendingSync}</div>
       </div>
     </div>
@@ -56,7 +56,16 @@ export async function renderBusinessDashboard(el, ws, navigate) {
     </div>
   `;
 
-  el.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => navigate(b.dataset.go)));
+  el.querySelectorAll('[data-go]').forEach((b) => {
+    const trigger = () => navigate(b.dataset.go);
+    b.addEventListener('click', trigger);
+    b.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        trigger();
+      }
+    });
+  });
 }
 
 export async function renderPos(el, ws, rerender, state) {

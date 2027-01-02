@@ -255,8 +255,14 @@ async function renderAppShell() {
   });
 
   const body = root.querySelector('#view-body');
-  const navigate = (tab) => {
+  const navigate = (tab, opts = {}) => {
     appState.tab = tab;
+    if (opts.feeStatus) appState.feeStatus = opts.feeStatus;
+    if (opts.attDate) appState.attDate = opts.attDate;
+    if (opts.clearStudentFilters) {
+      appState.stuSearch = '';
+      appState.stuClass = '';
+    }
     renderAppShell();
   };
   const rerender = () => renderAppShell();

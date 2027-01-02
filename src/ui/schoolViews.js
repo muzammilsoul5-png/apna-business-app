@@ -21,24 +21,24 @@ export async function renderDashboard(el, ws, navigate) {
 
   el.innerHTML = `
     <div class="stats-grid">
-      <div class="stat-card">
-        <div class="stat-label">Active Students / کل طلبہ</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="students" data-clear-stu="1">
+        <div class="stat-label">Active Students / کل طلبہ <span class="stat-go">→</span></div>
         <div class="stat-value">${stats.totalStudents}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Classes / کلاسز</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="classes">
+        <div class="stat-label">Classes / کلاسز <span class="stat-go">→</span></div>
         <div class="stat-value">${stats.totalClasses}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Today Present / آج حاضر</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="attendance" data-today="1">
+        <div class="stat-label">Today Present / آج حاضر <span class="stat-go">→</span></div>
         <div class="stat-value" style="color:var(--ok);">${stats.presentToday} <span style="font-size:14px;color:var(--danger);">/ ${stats.absentToday} A</span></div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Pending Fees / بقایا فیس</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="fees" data-fee-status="unpaid">
+        <div class="stat-label">Pending Fees / بقایا فیس <span class="stat-go">→</span></div>
         <div class="stat-value" style="color:var(--warn);">${esc(money(stats.totalDue, cur))}</div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">Pending Sync / اپ لوڈ باقی</div>
+      <div class="stat-card stat-clickable" role="button" tabindex="0" data-go="sync">
+        <div class="stat-label">Pending Sync / اپ لوڈ باقی <span class="stat-go">→</span></div>
         <div class="stat-value" style="color:${stats.pendingSync > 0 ? 'var(--warn)' : 'var(--ok)'};">${stats.pendingSync}</div>
       </div>
     </div>
@@ -69,7 +69,20 @@ export async function renderDashboard(el, ws, navigate) {
   `;
 
   el.querySelectorAll('[data-go]').forEach((b) => {
-    b.addEventListener('click', () => navigate(b.dataset.go));
+    const trigger = () => {
+      const opts = {};
+      if (b.dataset.feeStatus) opts.feeStatus = b.dataset.feeStatus;
+      if (b.dataset.today) opts.attDate = todayStr();
+      if (b.dataset.clearStu) opts.clearStudentFilters = true;
+      navigate(b.dataset.go, opts);
+    };
+    b.addEventListener('click', trigger);
+    b.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        trigger();
+      }
+    });
   });
 }
 
