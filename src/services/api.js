@@ -104,6 +104,20 @@ export const Api = {
     });
   },
 
+  getBranding(token, businessId) {
+    return request(`/api/v1/bm/${businessId}/branding`, { token, timeoutMs: 8000 });
+  },
+
+  saveBranding(token, businessId, formData) {
+    return request(`/api/v1/bm/${businessId}/branding`, {
+      method: 'POST',
+      token,
+      body: formData,
+      isForm: true,
+      timeoutMs: 20000,
+    });
+  },
+
   login(email, password, deviceName) {
     return request('/api/v1/auth/login', {
       method: 'POST',

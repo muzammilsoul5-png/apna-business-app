@@ -5,6 +5,7 @@ import { AppUpdater } from '../services/updater.js';
 import { Preferences } from '../services/preferences.js';
 import { Hardware } from '../services/hardware.js';
 import { SmsGateway, SmsGatewayState } from '../services/smsGateway.js';
+import { Branding, compressLogoToDataUrl } from '../services/branding.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
 import { SyncEngine } from '../services/sync.js';
 import { todayStr } from '../services/school.js';
@@ -184,13 +185,15 @@ export async function renderReportsView(el, ws) {
 }
 
 export async function renderSettingsView(el, ws, rerender, onLogout) {
-  const [wsMeta, hasPin, bioEnabled, bioAvailable, serverUrl, paperWidth] = await Promise.all([
+  const [wsMeta, hasPin, bioEnabled, bioAvailable, serverUrl, paperWidth, branding, upgradeUrl] = await Promise.all([
     LocalDB.getMeta(`workspace_${ws.workspace_id}`, {}),
     Auth.hasOfflinePin(),
     Auth.isBiometricEnabled(),
     Biometric.isAvailable(),
     getServerUrl(),
     Hardware.getPaperWidth(),
+    Branding.get(ws),
+    Branding.getUpgradeUrl(),
   ]);
   const dbPath =
     typeof window !== 'undefined' && window.apnaNativeDb?.getDbFilePath
@@ -226,6 +229,58 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
           </div>
         </div>
       </div>
+    </div>
+
+    <div class="card" style="border-left:4px solid ${esc(branding.brand_color || '#0f766e')};">
+      <div class="card-head">
+        <h3 class="card-title">🎨 Custom Brand &amp; White-Label (Pro) / اپنا برانڈ اور لوگو</h3>
+        <span class="pill ${branding.can_custom_brand ? 'pill-ok' : 'pill-info'}">
+          ${branding.can_custom_brand ? 'PRO UNLOCKED' : 'PRO FEATURE'}
+        </span>
+      </div>
+      <div style="display:flex;align-items:center;gap:14px;padding:12px;border-radius:12px;background:rgba(15,23,42,0.04);margin-bottom:14px;flex-wrap:wrap;">
+        <div id="brand-preview-box" style="width:52px;height:52px;border-radius:12px;background:${esc(branding.brand_color)};color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:18px;overflow:hidden;flex-shrink:0;">
+          ${branding.brand_logo_url ? `<img src="${esc(branding.brand_logo_url)}" alt="" style="width:100%;height:100%;object-fit:cover;background:#fff;" />` : esc((branding.brand_name || 'AB').slice(0, 2).toUpperCase())}
+        </div>
+        <div style="flex:1;min-width:160px;">
+          <div id="brand-preview-name" style="font-weight:900;font-size:15px;">${esc(branding.brand_name)}</div>
+          <div style="font-size:11px;color:var(--muted);">
+            ${branding.can_custom_brand ? 'Displays on Splash, Sidebar, Mobile Topbar &amp; Receipts (No "Powered by" footer!)' : 'Upgrade to Pro to show your own logo, name, accent color &amp; remove "Powered by Apna Business".'}
+          </div>
+        </div>
+      </div>
+      ${
+        branding.can_custom_brand
+          ? `<form id="brand-settings-form">
+              <div class="form-grid">
+                <div class="field">
+                  <label>Brand Display Name / کاروبار کا نام</label>
+                  <input id="brand-name-input" value="${esc(branding.brand_name)}" maxlength="120" placeholder="Skillful Sahiwal Academy" required />
+                </div>
+                <div class="field">
+                  <label>Brand Accent Color / رنگ</label>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <input type="color" id="brand-color-input" value="${esc(branding.brand_color)}" style="width:48px;height:36px;padding:2px;border-radius:8px;border:1px solid var(--border);" />
+                    <span id="brand-color-hex" style="font-size:12px;font-weight:700;color:var(--muted);">${esc(branding.brand_color)}</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label>Upload Logo (PNG/JPG/WebP, Offline-Ready)</label>
+                  <input type="file" id="brand-logo-file" accept="image/png,image/jpeg,image/webp" />
+                </div>
+              </div>
+              <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+                <button type="submit" class="btn btn-primary btn-sm">💾 Save &amp; Apply Branding</button>
+                ${branding.brand_logo_url ? `<button type="button" id="brand-remove-logo-btn" class="btn btn-danger btn-sm">Remove Logo</button>` : ''}
+              </div>
+            </form>`
+          : `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <p style="font-size:12px;color:var(--muted);margin:0;flex:1;">
+                اپنے اسکول، اکیڈمی، ہسپتال یا دکان کا اپنا لوگو اور نام لگانے اور رسیدوں سے "Powered by Apna Business" ہٹانے کے لیے Pro پلان حاصل کریں۔
+              </p>
+              <a href="${esc(upgradeUrl)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="text-decoration:none;">🚀 Upgrade to Pro</a>
+            </div>`
+      }
     </div>
 
     <div class="card">
@@ -357,6 +412,67 @@ export async function renderSettingsView(el, ws, rerender, onLogout) {
     await Hardware.setPaperWidth('80mm');
     showToast('Thermal paper set to 80mm');
     rerender();
+  });
+
+  // Pro White-Label Custom Branding Controls
+  let pendingLogoDataUrl;
+  let pendingLogoFile = null;
+  const brandNameInput = el.querySelector('#brand-name-input');
+  const brandColorInput = el.querySelector('#brand-color-input');
+  const brandLogoFileInput = el.querySelector('#brand-logo-file');
+  const brandPreviewBox = el.querySelector('#brand-preview-box');
+  const brandPreviewName = el.querySelector('#brand-preview-name');
+  const brandColorHex = el.querySelector('#brand-color-hex');
+
+  brandNameInput?.addEventListener('input', () => {
+    if (brandPreviewName) brandPreviewName.textContent = brandNameInput.value.trim() || ws.name;
+  });
+  brandColorInput?.addEventListener('input', () => {
+    if (brandColorHex) brandColorHex.textContent = brandColorInput.value;
+    if (brandPreviewBox) brandPreviewBox.style.background = brandColorInput.value;
+  });
+  brandLogoFileInput?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressLogoToDataUrl(file, 256);
+      pendingLogoDataUrl = dataUrl;
+      pendingLogoFile = file;
+      if (brandPreviewBox) {
+        brandPreviewBox.innerHTML = `<img src="${dataUrl}" alt="" style="width:100%;height:100%;object-fit:cover;background:#fff;" />`;
+      }
+      showToast('Logo ready! Click Save & Apply Branding.');
+    } catch (err) {
+      showToast(`⚠️ ${err.message}`);
+    }
+  });
+  el.querySelector('#brand-remove-logo-btn')?.addEventListener('click', async () => {
+    try {
+      await Branding.saveLocalAndSync(ws, {
+        brandName: brandNameInput?.value || branding.brand_name,
+        brandColor: brandColorInput?.value || branding.brand_color,
+        removeLogo: true,
+      });
+      showToast('Logo removed.');
+      rerender();
+    } catch (err) {
+      showToast(`⚠️ ${err.message}`);
+    }
+  });
+  el.querySelector('#brand-settings-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await Branding.saveLocalAndSync(ws, {
+        brandName: brandNameInput?.value || ws.name,
+        brandColor: brandColorInput?.value || '#0f766e',
+        logoDataUrl: pendingLogoDataUrl,
+        logoFile: pendingLogoFile,
+      });
+      showToast(`✅ ${res.message}`);
+      rerender();
+    } catch (err) {
+      showToast(`⚠️ ${err.message}`);
+    }
   });
 
   el.querySelector('#toggle-smsgw-btn')?.addEventListener('click', async () => {

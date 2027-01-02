@@ -8,6 +8,7 @@ import { InAppAds } from './services/ads.js';
 import { Preferences } from './services/preferences.js';
 import { VoiceEntry } from './services/voiceEntry.js';
 import { SmsGateway } from './services/smsGateway.js';
+import { Branding } from './services/branding.js';
 import { renderLoginView, renderPinLock } from './ui/loginView.js';
 import {
   renderDashboard,
@@ -141,15 +142,33 @@ async function renderAppShell() {
   }
 
   await SyncEngine.refreshCounts(ws.workspace_id);
+  const branding = await Branding.get(ws);
+  Branding.applyThemeAccent(branding);
+  Branding.maybeShowBrandedSplash(branding);
+  Branding.pullFromServer(ws);
+
+  const brandInitials = String(branding.brand_name || ws.name || 'AS')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((s) => s[0] || '')
+    .join('')
+    .toUpperCase();
+  const sidebarLogoHtml = branding.can_custom_brand && branding.brand_logo_url
+    ? `<img src="${esc(branding.brand_logo_url)}" alt="" style="width:36px;height:36px;border-radius:10px;object-fit:cover;background:#fff;flex-shrink:0;" />`
+    : `<div class="brand-badge" style="width:36px;height:36px;font-size:14px;flex-shrink:0;">${esc(brandInitials || 'AS')}</div>`;
+  const mobileTopLogoHtml = branding.can_custom_brand && branding.brand_logo_url
+    ? `<img src="${esc(branding.brand_logo_url)}" alt="" style="width:26px;height:26px;border-radius:7px;object-fit:cover;background:#fff;flex-shrink:0;" />`
+    : '';
+  const displayBrandName = branding.can_custom_brand && branding.brand_name ? branding.brand_name : ws.name;
 
   root.innerHTML = `
     <div class="shell">
       <aside class="sidebar">
         <div class="sidebar-brand">
-          <div class="brand-badge" style="width:36px;height:36px;font-size:14px;">AS</div>
-          <div>
-            <strong>${esc(ws.name)}</strong>
-            <small>${esc(ws.role || 'owner')} &bull; ${isSchool ? 'School App' : 'POS & Khata'}</small>
+          ${sidebarLogoHtml}
+          <div style="min-width:0;">
+            <strong style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(displayBrandName)}</strong>
+            <small>${esc(ws.role || 'owner')} &bull; ${isSchool ? 'School App' : 'POS & Khata'}${branding.can_custom_brand ? ' &bull; PRO' : ''}</small>
           </div>
         </div>
         ${navItems.map(
@@ -168,9 +187,10 @@ async function renderAppShell() {
 
       <div class="main-area">
         <header class="topbar">
-          <div class="topbar-title" style="display:flex;align-items:center;gap:8px;">
-            <span>${esc(navItems.find((n) => n.id === appState.tab)?.label || 'Apna Manager')}</span>
-            <span class="pill" style="font-size:10px;padding:2px 7px;background:rgba(15,118,110,0.12);color:#0f766e;font-weight:800;">v${esc(AppUpdater.getCurrentVersion())}</span>
+          <div class="topbar-title" style="display:flex;align-items:center;gap:8px;min-width:0;">
+            ${mobileTopLogoHtml}
+            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(navItems.find((n) => n.id === appState.tab)?.label || displayBrandName)}</span>
+            <span class="pill" style="font-size:10px;padding:2px 7px;background:rgba(15,118,110,0.12);color:var(--primary,#0f766e);font-weight:800;flex-shrink:0;">v${esc(AppUpdater.getCurrentVersion())}</span>
           </div>
           <div class="topbar-right">
             <button type="button" id="top-voice-btn" class="btn btn-primary btn-sm" title="AI Urdu Voice Entry / بول کر انٹری کریں">🎤</button>

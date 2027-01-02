@@ -1,4 +1,5 @@
 import { LocalDB } from '../db/storage.js';
+import { Branding } from './branding.js';
 import { esc, money, showToast } from '../ui/helpers.js';
 
 const PAPER_WIDTH_KEY = 'thermal_paper_width';
@@ -23,7 +24,10 @@ export const Hardware = {
     const widthMm = paper === '58mm' ? 58 : 80;
     const fontSize = paper === '58mm' ? '11px' : '12px';
     const cur = wsMeta?.currency || 'Rs.';
-    const shopName = wsMeta?.name || ws?.name || 'Apna Business';
+    const branding = await Branding.get(ws);
+    const shopName = (branding.can_custom_brand && branding.brand_name) ? branding.brand_name : (wsMeta?.name || ws?.name || 'Apna Business');
+    const brandLogoUrl = branding.can_custom_brand ? branding.brand_logo_url : null;
+    const hidePoweredBy = Boolean(branding.can_custom_brand && branding.is_whitelabel_enabled);
     const shopPhone = wsMeta?.invoice?.phone || '';
     const shopAddr = wsMeta?.invoice?.address || '';
     const footer = wsMeta?.invoice?.footer || 'Thank you for shopping with us! — شکریہ';
@@ -84,6 +88,7 @@ export const Hardware = {
 </head>
 <body>
   <div class="center">
+    ${brandLogoUrl ? `<img src="${esc(brandLogoUrl)}" alt="" style="max-width:44px;max-height:44px;object-fit:contain;margin-bottom:4px;border-radius:6px;" />` : ''}
     <div class="bold" style="font-size:15px;">${esc(shopName)}</div>
     ${shopAddr ? `<div style="font-size:10px;">${esc(shopAddr)}</div>` : ''}
     ${shopPhone ? `<div style="font-size:10px;">Tel: ${esc(shopPhone)}</div>` : ''}
@@ -123,7 +128,7 @@ export const Hardware = {
   </table>
   <div class="line"></div>
   <div class="center" style="font-size:10px;">${esc(footer)}</div>
-  <div class="center" style="font-size:9px;margin-top:4px;color:#555;">Powered by Apna Business Manager</div>
+  ${hidePoweredBy ? '' : '<div class="center" style="font-size:9px;margin-top:4px;color:#555;">Powered by Apna Business Manager</div>'}
   <div class="no-print">
     <button onclick="window.print()" style="padding:8px 16px;font-weight:700;cursor:pointer;">🖨️ Print (${paper})</button>
   </div>

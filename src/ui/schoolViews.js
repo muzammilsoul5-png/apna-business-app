@@ -2,6 +2,7 @@ import { LocalDB } from '../db/storage.js';
 import { SchoolStore, todayStr, currentMonthStr } from '../services/school.js';
 import { SyncEngine, SyncState } from '../services/sync.js';
 import { Auth } from '../services/auth.js';
+import { Branding } from '../services/branding.js';
 import { getServerUrl, setServerUrl } from '../services/api.js';
 import {
   importStudentsFromExcel,
@@ -974,6 +975,12 @@ export async function renderFees(el, ws, rerender, state) {
       if (!inv) return;
       const stu = stuMap.get(String(inv.student_id));
       const wsMeta = await LocalDB.getMeta(`workspace_${ws.workspace_id}`, {});
+      const branding = await Branding.get(ws);
+      const isProBranded = Boolean(branding.can_custom_brand);
+      const challanName = (isProBranded && branding.brand_name) ? branding.brand_name : (wsMeta?.name || ws.name);
+      const challanLogo = isProBranded ? branding.brand_logo_url : null;
+      const challanColor = (isProBranded && branding.brand_color) ? branding.brand_color : '#111827';
+      const showPoweredBy = !isProBranded || !branding.is_whitelabel_enabled;
       const win = window.open('', '_blank', 'width=420,height=600');
       if (!win) return showToast('Allow pop-ups to print challan.');
       const invPays = paymentsByInv.get(String(inv.id)) || [];
@@ -987,9 +994,14 @@ export async function renderFees(el, ws, rerender, state) {
       win.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"/><title>${esc(inv.number)}</title>
         <style>body{font-family:Segoe UI,sans-serif;padding:20px;color:#111}h2{margin:0 0 4px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{border:1px solid #cbd5e1;padding:7px;font-size:13px;text-align:left}.muted{color:#64748b;font-size:12px}@media print{button{display:none}}</style>
         </head><body>
-        <h2>${esc(wsMeta?.name || ws.name)}</h2>
-        <div class="muted">${esc(wsMeta?.invoice?.address || '')} ${esc(wsMeta?.invoice?.phone || '')}</div>
-        <hr/><h3>${headingLabel}: ${esc(inv.number)}</h3>
+        <div style="display:flex;align-items:center;gap:12px;border-bottom:3px solid ${esc(challanColor)};padding-bottom:10px;margin-bottom:10px;">
+          ${challanLogo ? `<img src="${esc(challanLogo)}" alt="" style="width:52px;height:52px;object-fit:contain;border-radius:8px;flex-shrink:0;" />` : ''}
+          <div>
+            <h2 style="margin:0 0 2px;color:${esc(challanColor)};">${esc(challanName)}</h2>
+            <div class="muted">${esc(wsMeta?.invoice?.address || '')} ${esc(wsMeta?.invoice?.phone || '')}</div>
+          </div>
+        </div>
+        <h3>${headingLabel}: ${esc(inv.number)}</h3>
         <table>
           <tr><th>Student</th><td>${esc(stu?.name || `#${inv.student_id}`)}</td></tr>
           <tr><th>Roll / Family</th><td>${esc(stu?.roll_no || '—')} ${stu?.family_code ? `/ ${esc(stu.family_code)}` : ''}</td></tr>
@@ -1001,6 +1013,7 @@ export async function renderFees(el, ws, rerender, state) {
         </table>
         ${payRowsHtml}
         <p class="muted">${esc(wsMeta?.invoice?.footer || 'Thank you! — شکریہ')}</p>
+        ${showPoweredBy ? '<p class="muted" style="font-size:10px;margin-top:4px;">Powered by Apna Business Manager</p>' : ''}
         <button onclick="window.print()" style="padding:8px 16px;font-weight:700;">Print Challan</button>
         </body></html>`);
       win.document.close();
