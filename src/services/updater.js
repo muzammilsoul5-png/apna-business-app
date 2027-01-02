@@ -7,9 +7,33 @@ import { esc, showToast } from '../ui/helpers.js';
 
 const SNOOZE_MS = 6 * 60 * 60 * 1000; // 6 hours snooze when user clicks "Later"
 const MODAL_ID = 'apna-update-modal-overlay';
+const APPLIED_OTA_KEY = 'bm_ota_applied_version';
+const SKIP_LOCK_ONCE_KEY = 'bm_ota_skip_lock_once';
 
 let latestUpdateInfo = null;
 const updateListeners = new Set();
+
+function compareSemver(a, b) {
+  const pa = String(a || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+function getEffectiveVersion() {
+  try {
+    const applied = localStorage.getItem(APPLIED_OTA_KEY);
+    if (applied && compareSemver(applied, APP_VERSION) > 0) {
+      return applied;
+    }
+  } catch {}
+  return APP_VERSION;
+}
 
 function notifyListeners() {
   for (const fn of updateListeners) {
@@ -21,7 +45,7 @@ function notifyListeners() {
 
 export const AppUpdater = {
   getCurrentVersion() {
-    return APP_VERSION;
+    return getEffectiveVersion();
   },
 
   getLatestUpdateInfo() {
@@ -38,14 +62,15 @@ export const AppUpdater = {
 
   async check({ manual = false } = {}) {
     const platform = detectPlatform();
+    const currentVersion = getEffectiveVersion();
     try {
-      const info = await Api.checkAppVersion(APP_VERSION, platform);
+      const info = await Api.checkAppVersion(currentVersion, platform);
       latestUpdateInfo = info;
       notifyListeners();
 
       if (!info?.update_available) {
         if (manual) {
-          showToast(`You are on the latest version (v${APP_VERSION})! / آپ کی ایپ اپ ڈیٹ ہے`);
+          showToast(`You are on the latest version (v${currentVersion})! / آپ کی ایپ اپ ڈیٹ ہے`);
         }
         return info;
       }
@@ -181,9 +206,19 @@ export const AppUpdater = {
       status.textContent = 'Downloading latest files (2–3 sec)… / نئی فائلیں ڈاؤن لوڈ ہو رہی ہیں...';
 
       try {
+        try {
+          if (info.latest_version) {
+            localStorage.setItem(APPLIED_OTA_KEY, String(info.latest_version));
+          }
+          localStorage.setItem(SKIP_LOCK_ONCE_KEY, String(Date.now()));
+        } catch {}
         await Ota.applyUpdate(info.ota_url, info.latest_version);
         status.textContent = 'Update complete! Reloading… / اپ ڈیٹ مکمل ہو گئی!';
       } catch (err) {
+        try {
+          localStorage.removeItem(APPLIED_OTA_KEY);
+          localStorage.removeItem(SKIP_LOCK_ONCE_KEY);
+        } catch {}
         status.style.color = '#dc2626';
         status.textContent = `Instant update failed: ${err?.message || 'Network error'}. You can download the APK below.`;
         btn.disabled = false;

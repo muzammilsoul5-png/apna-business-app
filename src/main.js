@@ -331,6 +331,17 @@ async function boot() {
         Biometric.isAvailable(),
       ]);
       const shouldLock = hasPin || (bioEnabled && bioAvailable);
+      let skipLockAfterOta = false;
+      try {
+        const otaAt = Number(localStorage.getItem('bm_ota_skip_lock_once') || 0);
+        if (otaAt > 0) {
+          localStorage.removeItem('bm_ota_skip_lock_once');
+          skipLockAfterOta = Date.now() - otaAt < 60000;
+        }
+      } catch {}
+      if (skipLockAfterOta) {
+        appState.pinUnlocked = true;
+      }
       if (shouldLock && !appState.pinUnlocked) {
         return renderPinLock(root, () => {
           appState.pinUnlocked = true;
